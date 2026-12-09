@@ -1,6 +1,5 @@
 use std::io;
 use std::path::Path;
-use tracing::debug;
 
 use crate::error::DiskRipperError;
 
@@ -42,7 +41,8 @@ impl RawDiscReader {
         start_sector: u64,
         num_sectors: u32,
     ) -> Result<Vec<u8>, DiskRipperError> {
-        let result = crate::filesystem::reader::read_raw_cdda(&self.drive_path, start_sector, num_sectors);
+        let result =
+            crate::filesystem::reader::read_raw_cdda(&self.drive_path, start_sector, num_sectors);
         result.map_err(|e| DiskRipperError::Io(e.to_string()))
     }
 
@@ -58,16 +58,16 @@ impl RawDiscReader {
 pub enum RawDiscError {
     #[error("IO error: {0}")]
     Io(#[from] io::Error),
-    
+
     #[error("Operation cancelled")]
     Cancelled,
-    
+
     #[error("Invalid sector range: start={start}, count={count}")]
     InvalidRange { start: u64, count: u32 },
-    
+
     #[error("Disc ejected during operation")]
     DiscEjected,
-    
+
     #[error("Bad sector at LBA {lba}")]
     BadSector { lba: u64 },
 }

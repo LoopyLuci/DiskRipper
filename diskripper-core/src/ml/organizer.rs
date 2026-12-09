@@ -9,7 +9,6 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tracing::info;
 
 use crate::error::DiskRipperError;
 use crate::ml::pipeline::PipelineResult;
@@ -49,6 +48,12 @@ impl SmartOrganizer {
     }
 
     /// Organize a ripped file based on ML identification
+    /// Whether artwork downloading was requested (no artwork fetching is
+    /// bundled; this records the setting).
+    pub fn download_artwork(&self) -> bool {
+        self.download_artwork
+    }
+
     pub fn organize(
         &self,
         file_path: &Path,
@@ -115,7 +120,10 @@ impl SmartOrganizer {
             }
             crate::ml::pipeline::ContentType::Movie => {
                 let title = identification.title.as_deref().unwrap_or("Unknown Movie");
-                let year = identification.year.map(|y| y.to_string()).unwrap_or_default();
+                let year = identification
+                    .year
+                    .map(|y| y.to_string())
+                    .unwrap_or_default();
 
                 let title = sanitize_filename(title);
 
@@ -134,7 +142,10 @@ impl SmartOrganizer {
                     .join(format!("{}.{}", title, ext))
             }
             crate::ml::pipeline::ContentType::Software => {
-                let title = identification.title.as_deref().unwrap_or("Unknown Software");
+                let title = identification
+                    .title
+                    .as_deref()
+                    .unwrap_or("Unknown Software");
                 let title = sanitize_filename(title);
 
                 self.output_dir
@@ -155,7 +166,9 @@ impl SmartOrganizer {
                 let title = identification.title.as_deref().unwrap_or("Unknown");
                 let title = sanitize_filename(title);
 
-                self.output_dir.join("Other").join(format!("{}.{}", title, ext))
+                self.output_dir
+                    .join("Other")
+                    .join(format!("{}.{}", title, ext))
             }
         };
 
@@ -204,10 +217,10 @@ impl SmartOrganizer {
                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
                     <item>\n\
                     \t<title>{}</title>\n\
-                    \t<type>{}</type>\n\
+                    \t<type>{:?}</type>\n\
                     </item>",
                     identification.title.as_deref().unwrap_or(""),
-                    format!("{:?}", identification.content_type),
+                    identification.content_type,
                 )
             }
         };

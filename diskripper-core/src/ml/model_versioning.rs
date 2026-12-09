@@ -49,7 +49,9 @@ impl ModelVersioning {
             is_active: true,
         };
 
-        let path = self.model_dir.join(format!("{}_version_{}.json", name, version));
+        let path = self
+            .model_dir
+            .join(format!("{}_version_{}.json", name, version));
         let json = serde_json::to_string_pretty(&model_version)
             .map_err(|e| DiskRipperError::Io(format!("Failed to serialize version: {}", e)))?;
         std::fs::write(&path, json)
@@ -63,7 +65,7 @@ impl ModelVersioning {
     pub fn get_active_version(&self, name: &str) -> Option<ModelVersion> {
         // Find the latest active version
         let mut versions = self.list_versions(name);
-        versions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        versions.sort_by_key(|a| std::cmp::Reverse(a.created_at));
         versions.into_iter().find(|v| v.is_active)
     }
 
@@ -74,16 +76,13 @@ impl ModelVersioning {
         if let Ok(entries) = std::fs::read_dir(&self.model_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if let Some(filename) = path.file_name().and_then(|f| f.to_str()) {
-                    if filename.starts_with(&format!("{}_version_", name))
-                        && path.extension().and_then(|e| e.to_str()) == Some("json")
-                    {
-                        if let Ok(json) = std::fs::read_to_string(&path) {
-                            if let Ok(version) = serde_json::from_str::<ModelVersion>(&json) {
-                                versions.push(version);
-                            }
-                        }
-                    }
+                if let Some(filename) = path.file_name().and_then(|f| f.to_str())
+                    && filename.starts_with(&format!("{}_version_", name))
+                    && path.extension().and_then(|e| e.to_str()) == Some("json")
+                    && let Ok(json) = std::fs::read_to_string(&path)
+                    && let Ok(version) = serde_json::from_str::<ModelVersion>(&json)
+                {
+                    versions.push(version);
                 }
             }
         }
@@ -96,7 +95,9 @@ impl ModelVersioning {
         let versions = self.list_versions(name);
         for mut v in versions {
             v.is_active = v.version == version;
-            let path = self.model_dir.join(format!("{}_version_{}.json", name, v.version));
+            let path = self
+                .model_dir
+                .join(format!("{}_version_{}.json", name, v.version));
             let json = serde_json::to_string_pretty(&v)
                 .map_err(|e| DiskRipperError::Io(format!("Failed to serialize: {}", e)))?;
             std::fs::write(&path, json)

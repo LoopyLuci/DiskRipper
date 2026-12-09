@@ -5,8 +5,8 @@
 **Next generation media backup software with AI-powered content identification**
 
 [![CI](https://github.com/LoopyLuci/DiskRipper/actions/workflows/ci.yml/badge.svg)](https://github.com/LoopyLuci/DiskRipper/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE
-[![Release](https://img.shields.io/github/v/release/LoopyLuci/DiskRipper)](https://github.com/LoopyLuci/DiskRipper/releases
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/LoopyLuci/DiskRipper)](https://github.com/LoopyLuci/DiskRipper/releases)
 
 [Features](#features) • [Installation](#installation) • [Quick Start](#quick-start) • [Documentation](docs/USER_GUIDE.md) • [MCP Server](packages/mcp-server/README.md)
 
@@ -28,27 +28,27 @@
 - **Smart organization** — Auto-sorts ripped content into folders
 
 ### Cross-Platform
-- **Windows** (MSI installer)
-- **macOS** (DMG)
-- **Linux** (AppImage, DEB)
+- **Windows** (zip archive with GUI + CLI + MCP server)
+- **macOS** (tar.gz archive, plus a .dmg when built with scripts/package.sh)
+- **Linux** (tar.gz archive)
 
 ### Interfaces
 - **GUI** — 100% native desktop app (egui/eframe, no browser engine)
 - **CLI** — Full command-line automation with JSON output
+- **HTTP API** — First-class REST surface for jobs, hardware, and identification (`diskripper api`)
 - **MCP Server** — AI agent integration (Hermes, etc.)
 
 ---
 
 ## Installation
 
-### Windows
-Download the latest `.msi` from [Releases](https://github.com/LoopyLuci/DiskRipper/releases).
-
-### macOS
-Download the latest `.dmg` from [Releases](https://github.com/LoopyLuci/DiskRipper/releases).
-
-### Linux
-Download the latest `.AppImage` or `.deb` from [Releases](https://github.com/LoopyLuci/DiskRipper/releases).
+Release archives (built by `scripts/package.sh` / `scripts/package.ps1`) contain
+the GUI app (`DiskRipper`), the CLI (`diskripper`), the MCP server
+(`mcp-server/cli.js`), the Windows raw-disc helper (`raw.ps1`), LICENSE and
+this README. Download the archive for your platform from
+[Releases](https://github.com/LoopyLuci/DiskRipper/releases), unpack it,
+and run `./DiskRipper` (GUI), `./diskripper ...` (CLI), or `./diskripper mcp`
+(MCP over stdio).
 
 ---
 
@@ -77,14 +77,33 @@ diskripper extract --drive D: --output ./music/
 diskripper batch-rip --drives D:,E: --output-dir ./rips/
 ```
 
+### HTTP API
+
+```bash
+diskripper api --addr 127.0.0.1 --port 47831 --token "$TOKEN"
+curl -s http://127.0.0.1:47831/health
+curl -s -X POST http://127.0.0.1:47831/v1/hardware/demo -H 'content-type: application/json' -d '{}'
+```
+
+Full reference: [docs/API.md](docs/API.md). The API exposes jobs, hardware
+control, verification, extraction, batch rips, and ML identification, with
+bearer-token auth for non-loopback binds.
+
 ### MCP Server
+
+```bash
+# The CLI forwards stdio to the bundled MCP server
+./diskripper mcp
+```
+
+Or run the Node bridge directly:
 
 ```json
 {
   "mcpServers": {
     "diskripper": {
       "command": "node",
-      "args": ["path/to/packages/mcp-server/dist/cli.js"]
+      "args": ["path/to/DiskRipper/packages/mcp-server/cli.js"]
     }
   }
 }
@@ -102,16 +121,23 @@ Identify content from actual audio — no metadata needed.
 4. View results with confidence scores
 5. Provide feedback to improve accuracy
 
-**All processing is local. No external API dependencies.**
+**All identification processing is local.** Seed the local database with
+`diskripper ml-add --file track.wav --title ... --artist ...` (or the GUI's
+"Seed local database" panel) so known tracks are recognised offline.
+
+Not bundled: the online AccurateRip packed-binary database query and the
+MusicBrainz HTTPS lookup (local CRC32/disc-ID calculation is implemented;
+FreeDB/gnudb lookup over HTTP is implemented).
 
 ---
 
 ## Building from Source
 
 ### Prerequisites
-- Rust 1.70+
-- Node.js 20+
-- PowerShell 7+ (Windows)
+- Rust 1.85+ (edition 2024)
+- Node.js 18+ (only for the MCP server in `packages/mcp-server/`)
+- PowerShell (only on Windows; the raw-disc helper `scripts/raw.ps1` runs there)
+- Linux: X11/Wayland development libraries for the egui GUI
 
 ### Build
 
@@ -135,7 +161,7 @@ cargo run --release -p diskripper-app
 DiskRipper/
 ├── diskripper-core/          # Rust backend (50+ modules)
 │   ├── src/
-│   │   ├── ml/               # ML system (14 modules)
+│   │   ├── ml/               # ML system (13 modules)
 │   │   ├── filesystem/       # Parser modules (ISO 9660, UDF, etc.)
 │   │   ├── audio_cd.rs       # Audio CD ripping
 │   │   ├── drive.rs          # Drive detection
@@ -146,8 +172,9 @@ DiskRipper/
 │   └── src/
 │       ├── main.rs           # Entry point
 │       └── ui.rs             # Native UI (6 tabs)
-├── packages/mcp-server/      # MCP server
-│   └── src/                  # 9 tools
+├── packages/mcp-server/      # MCP server (Node.js, stdio JSON-RPC)
+│   ├── cli.js                # 10 tools bridging to the diskripper CLI
+│   └── test.js               # protocol smoke test (npm test)
 ├── scripts/                  # Build/packaging
 ├── docs/                     # Documentation
 └── .github/workflows/        # CI/CD

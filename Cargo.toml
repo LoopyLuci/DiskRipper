@@ -1,13 +1,11 @@
 [workspace]
-members = ["diskripper-core", "diskripper-app"]
+members = ["diskripper-core", "diskripper-app", "diskripper-hardware"]
 resolver = "2"
 
 [workspace.package]
 version = "1.0.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/LoopyLuci/DiskRipper"
-description = "DiskRipper - Next generation media backup software"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -17,19 +15,14 @@ tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
-anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-walkdir = "2"
 filetime = "0.2"
 flate2 = "1"
 sha2 = "0.10"
 sha1 = "0.10"
 crc32fast = "1.4"
-hex = "0.4"
 bytes = "1"
-async-trait = "0.1"
-futures = "0.3"
 tokio-util = { version = "0.7", features = ["full"] }
 dirs = "5"
 base64 = "0.21"
@@ -41,7 +34,6 @@ fastrand = "2.0"
 rand = "0.8"
 egui = "0.28"
 eframe = { version = "0.28", features = ["default"] }
-egui_extras = "0.28"
 windows-sys = { version = "0.52", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",

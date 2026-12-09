@@ -6,6 +6,9 @@ license.workspace = true
 description = "Core engine for optical media backup"
 
 [dependencies]
+axum = { version = "0.8", features = ["tokio", "http1", "json"] }
+
+diskripper-hardware = { path = "../diskripper-hardware" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -13,19 +16,14 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
-anyhow.workspace = true
 chrono.workspace = true
 uuid.workspace = true
-walkdir.workspace = true
 filetime.workspace = true
 flate2.workspace = true
 sha2.workspace = true
 sha1.workspace = true
 crc32fast.workspace = true
-hex.workspace = true
 bytes.workspace = true
-async-trait.workspace = true
-futures.workspace = true
 tokio-util.workspace = true
 dirs.workspace = true
 base64.workspace = true
@@ -35,9 +33,12 @@ num_cpus.workspace = true
 rayon.workspace = true
 fastrand.workspace = true
 rand.workspace = true
-windows-sys = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
 windows = { version = "0.58", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
@@ -61,3 +62,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "diskripper"
 path = "src/main.rs"
+
+[[bench]]
+name = "benchmarks"
+harness = false

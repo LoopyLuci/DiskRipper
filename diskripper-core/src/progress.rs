@@ -1,6 +1,5 @@
 use crate::types::*;
 
-
 pub struct ProgressTracker {
     job_id: JobId,
     bytes_total: u64,

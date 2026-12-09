@@ -1,12 +1,11 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::fs;
-use tokio::io::{AsyncWriteExt, AsyncReadExt};
-use tracing::{info, error, debug};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tracing::{debug, error, info};
 
 use crate::error::DiskRipperError;
-use crate::filesystem::reader::{read_raw_sectors, read_raw_cdda};
+use crate::filesystem::reader::{read_raw_cdda, read_raw_sectors};
 use crate::job::{JobManager, JobStatus};
 use crate::progress::ProgressTracker;
 use crate::types::*;
@@ -26,7 +25,7 @@ impl HardwareResources {
         let num_cpus = num_cpus::get();
         let chunk_workers = num_cpus;
         let max_concurrent_reads = 1; // Single drive, single read head
-        
+
         Self {
             num_cpus,
             io_threads: num_cpus * 2,
@@ -102,39 +101,48 @@ impl Imager {
 
         let mut final_snapshot = tracker.snapshot();
         final_snapshot.phase = Phase::Complete;
-        let _ = self.job_manager.update_progress(&self.job_id, final_snapshot);
-        let _ = self.job_manager.set_status(&self.job_id, JobStatus::Completed);
+        let _ = self
+            .job_manager
+            .update_progress(&self.job_id, final_snapshot);
+        let _ = self
+            .job_manager
+            .set_status(&self.job_id, JobStatus::Completed);
 
         info!(job_id = %self.job_id, "Imaging complete");
         Ok(())
     }
 
     fn is_drive_path(path: &str) -> bool {
-        #[cfg(target_os = "windows")]
-        { path.len() <= 3 && path.ends_with(':') || path.ends_with('\\') || path.ends_with('/') }
-        #[cfg(not(target_os = "windows"))]
-        { path.starts_with("/dev/sr") || path.starts_with("/dev/cdrom") || path.starts_with("/dev/disk") }
+        crate::filesystem::reader::is_raw_device_path(path)
     }
 
-    /// Stream drive to disk using native Windows handle or PowerShell fallback
+    /// Stream a raw device to disk.
+    ///
+    /// The sector size is probed once (CDDA 2352 first, then data 2048) and
+    /// held constant for the whole rip: mixing sector sizes mid-image would
+    /// produce a corrupt file. A rip that stops early due to read errors is
+    /// reported as an error, never as success.
     async fn stream_drive_to_disk(&self, tracker: &ProgressTracker) -> Result<(), DiskRipperError> {
         let mut writer = fs::File::create(&self.output_path).await?;
-        let batch_size = 200u32; // Read 200 sectors at a time
-        let sector_size = 2352u64;
+        let batch_size = 200u32;
         let mut current_sector: u64 = 0;
+        let mut bytes_written: u64 = 0;
         let mut consecutive_errors = 0u32;
         const MAX_CONSECUTIVE_ERRORS: u32 = 50;
-
-        // Calculate total sectors
-        let total_sectors = if self.total_size > 0 {
-            (self.total_size + sector_size - 1) / sector_size
-        } else {
-            100_000u64 // Conservative default
-        };
+        let mut sector_size: Option<u64> = None;
 
         loop {
-            if current_sector >= total_sectors {
+            if self.total_size > 0 && bytes_written >= self.total_size {
                 break;
+            }
+            if let Some(sz) = sector_size {
+                if self.total_size > 0 && current_sector >= self.total_size.div_ceil(sz) {
+                    break;
+                }
+                // Safety limit: 50GB
+                if current_sector * sz > 50_000_000_000 {
+                    break;
+                }
             }
 
             // Check cancellation
@@ -143,14 +151,29 @@ impl Imager {
                 return Err(DiskRipperError::Io("Job cancelled".to_string()));
             }
 
-            // Try CDDA read first, then standard sector read
-            let batch_result = read_raw_cdda(&self.source_path, current_sector, batch_size)
-                .or_else(|_| read_raw_sectors(&self.source_path, current_sector, batch_size, 2048));
+            let batch_result = match sector_size {
+                Some(2352) => read_raw_cdda(&self.source_path, current_sector, batch_size),
+                Some(2048) => read_raw_sectors(&self.source_path, current_sector, batch_size, 2048),
+                _ => read_raw_cdda(&self.source_path, current_sector, batch_size).or_else(|_| {
+                    read_raw_sectors(&self.source_path, current_sector, batch_size, 2048)
+                }),
+            };
 
             match batch_result {
                 Ok(data) if !data.is_empty() => {
+                    if sector_size.is_none() {
+                        // CDDA (2352) is attempted first, so a full 2048-byte
+                        // batch can only have come from the fallback path;
+                        // anything else is a CDDA batch (possibly short at EOF).
+                        sector_size = Some(if data.len() == batch_size as usize * 2048 {
+                            2048
+                        } else {
+                            2352
+                        });
+                    }
                     writer.write_all(&data).await?;
                     tracker.add_bytes(data.len() as u64);
+                    bytes_written += data.len() as u64;
                     consecutive_errors = 0;
                     current_sector += batch_size as u64;
 
@@ -164,16 +187,21 @@ impl Imager {
                     error!("Failed to read sectors at {}: {}", current_sector, e);
                     consecutive_errors += 1;
                     if consecutive_errors >= MAX_CONSECUTIVE_ERRORS {
-                        error!(job_id = %self.job_id, "Too many consecutive errors, stopping");
-                        break;
+                        return Err(DiskRipperError::Io(format!(
+                            "rip stopped at sector {} after {} consecutive read errors: {}",
+                            current_sector, MAX_CONSECUTIVE_ERRORS, e
+                        )));
                     }
+                    // Fill the failed batch with zeros so offsets stay true
+                    // to the source layout, using the locked-in sector size
+                    // (2352 until probed).
+                    let sz = sector_size.unwrap_or(2352);
+                    let zeros = vec![0u8; (batch_size as usize) * (sz as usize)];
+                    writer.write_all(&zeros).await?;
+                    bytes_written += zeros.len() as u64;
+                    tracker.add_bytes(zeros.len() as u64);
                     current_sector += batch_size as u64;
                 }
-            }
-
-            // Safety limit: 50GB
-            if current_sector * sector_size > 50_000_000_000 {
-                break;
             }
         }
 
@@ -181,7 +209,11 @@ impl Imager {
         Ok(())
     }
 
-    async fn stream_file_to_disk(&self, source: &Path, tracker: &ProgressTracker) -> Result<(), DiskRipperError> {
+    async fn stream_file_to_disk(
+        &self,
+        source: &Path,
+        _tracker: &ProgressTracker,
+    ) -> Result<(), DiskRipperError> {
         let metadata = fs::metadata(source).await?;
         let tracker = ProgressTracker::new(self.job_id.clone(), metadata.len(), 1);
         let tracker = &tracker;
@@ -193,7 +225,9 @@ impl Imager {
 
         loop {
             let n = reader.read(&mut buffer).await?;
-            if n == 0 { break; }
+            if n == 0 {
+                break;
+            }
             writer.write_all(&buffer[..n]).await?;
             total_read += n as u64;
             tracker.add_bytes(n as u64);

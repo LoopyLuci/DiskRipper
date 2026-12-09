@@ -5,10 +5,7 @@
 //! - Video: Color histograms, scene changes, motion vectors
 //! - Generic: Statistical features, entropy, histograms
 
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
-use tracing::info;
 
 use crate::error::DiskRipperError;
 
@@ -255,21 +252,17 @@ fn compute_spectral_features(audio_data: &[i16], _sample_rate: u32) -> Vec<f32> 
 
 fn compute_fft_magnitudes(window: &[i16]) -> Vec<f32> {
     let n = window.len();
-    let mut magnitudes = vec![0.0f32; n / 2];
-
-    for k in 0..n / 2 {
-        let mut real = 0.0f64;
-        let mut imag = 0.0f64;
-        for (i, &sample) in window.iter().enumerate() {
-            let angle = 2.0 * std::f64::consts::PI * k as f64 * i as f64 / n as f64;
-            let normalized = sample as f64 / i16::MAX as f64;
-            real += normalized * angle.cos();
-            imag -= normalized * angle.sin();
-        }
-        magnitudes[k] = ((real * real + imag * imag).sqrt() / n as f64) as f32;
+    if n < 2 {
+        return Vec::new();
     }
-
-    magnitudes
+    let signal: Vec<f64> = window
+        .iter()
+        .map(|&sample| sample as f64 / i16::MAX as f64)
+        .collect();
+    crate::fft::fft_magnitudes(&signal)
+        .iter()
+        .map(|m| (m / n as f64) as f32)
+        .collect()
 }
 
 fn compute_mfcc_like(audio_data: &[i16], sample_rate: u32) -> Vec<f32> {
@@ -291,19 +284,26 @@ fn compute_mfcc_like(audio_data: &[i16], sample_rate: u32) -> Vec<f32> {
 }
 
 fn compute_chroma(audio_data: &[i16], sample_rate: u32) -> Vec<f32> {
-    let magnitudes = compute_fft_magnitudes(audio_data);
-    let mut chroma = vec![0.0f32; 12];
+    // Chroma is a per-window feature: compute a short-time Fourier transform
+    // over successive windows and accumulate the pitch-class energies. Doing
+    // a single naive DFT over the whole signal would be O(n^2) and stall on
+    // real-length tracks, so this windows the input (1024-sample window,
+    // 512-sample hop, matching compute_spectral_features).
+    let window_size = 1024usize.min(audio_data.len());
+    if window_size < 256 {
+        return vec![0.0; 12];
+    }
+    let hop_size = 512usize;
+    let num_windows = (audio_data.len() - window_size) / hop_size;
 
-    for (k, &mag) in magnitudes.iter().enumerate() {
-        if k == 0 {
-            continue;
-        }
-        let freq = k as f32 * sample_rate as f32 / audio_data.len() as f32;
-        if freq > 20.0 && freq < 4000.0 {
-            let midi_note = 12.0 * (freq / 440.0).log2() + 69.0;
-            let pitch_class = (midi_note.round() as i32).rem_euclid(12) as usize;
-            chroma[pitch_class] += mag;
-        }
+    let mut chroma = vec![0.0f32; 12];
+    if num_windows == 0 {
+        return chroma;
+    }
+    for i in 0..num_windows {
+        let start = i * hop_size;
+        let window = &audio_data[start..start + window_size];
+        accumulate_chroma(window, sample_rate, chroma.as_mut_slice());
     }
 
     let max_val = chroma.iter().cloned().fold(0.0f32, f32::max);
@@ -314,6 +314,24 @@ fn compute_chroma(audio_data: &[i16], sample_rate: u32) -> Vec<f32> {
     }
 
     chroma
+}
+
+/// Accumulate pitch-class energy from one window's magnitude spectrum.
+fn accumulate_chroma(window: &[i16], sample_rate: u32, chroma: &mut [f32]) {
+    let magnitudes = compute_fft_magnitudes(window);
+    let window_len = window.len() as f32;
+
+    for (k, &mag) in magnitudes.iter().enumerate() {
+        if k == 0 {
+            continue;
+        }
+        let freq = k as f32 * sample_rate as f32 / window_len;
+        if freq > 20.0 && freq < 4000.0 {
+            let midi_note = 12.0 * (freq / 440.0).log2() + 69.0;
+            let pitch_class = (midi_note.round() as i32).rem_euclid(12) as usize;
+            chroma[pitch_class] += mag;
+        }
+    }
 }
 
 // === Video Feature Functions ===
@@ -327,7 +345,7 @@ fn compute_frame_diff(frame1: &[u8], frame2: &[u8]) -> f32 {
     let diff: u64 = frame1[..len]
         .iter()
         .zip(frame2[..len].iter())
-        .map(|(&a, &b)| (a as i16 - b as i16).abs() as u64)
+        .map(|(&a, &b)| (a as i16 - b as i16).unsigned_abs() as u64)
         .sum();
 
     diff as f32 / len as f32
@@ -375,10 +393,64 @@ fn std_dev(values: &[f32]) -> f32 {
         return 0.0;
     }
     let mean = values.iter().sum::<f32>() / values.len() as f32;
-    let variance = values
-        .iter()
-        .map(|&x| (x - mean) * (x - mean))
-        .sum::<f32>()
-        / values.len() as f32;
+    let variance =
+        values.iter().map(|&x| (x - mean) * (x - mean)).sum::<f32>() / values.len() as f32;
     variance.sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(seconds: f64, sample_rate: u32) -> Vec<i16> {
+        let n = (sample_rate as f64 * seconds) as usize;
+        (0..n)
+            .map(|i| {
+                let t = i as f64 / sample_rate as f64;
+                let s = (t * 440.0 * 2.0 * std::f64::consts::PI).sin() * 0.7
+                    + (t * 880.0 * 2.0 * std::f64::consts::PI).sin() * 0.3;
+                (s * i16::MAX as f64) as i16
+            })
+            .collect()
+    }
+
+    #[test]
+    fn extract_audio_returns_full_feature_vector() {
+        let audio = tone(0.25, 44100);
+        let features = AudioFeatureExtractor::extract(&audio, 44100).expect("extract");
+        // 4 stats + zcr + rms + 8 spectral + 13 mfcc + 12 chroma
+        assert_eq!(features.values.len(), 39, "got {}", features.values.len());
+        assert_eq!(features.names.len(), 39);
+        assert_eq!(features.content_type, "audio");
+        assert_eq!(features.duration, 0.25);
+    }
+
+    #[test]
+    fn chroma_computes_on_full_length_signal() {
+        // Regression: chroma used one naive DFT over the whole buffer, an
+        // O(n^2) cost that stalled on real-length audio. 2s of tone must
+        // complete quickly and yield a normalized 12-bin vector.
+        let audio = tone(2.0, 44100);
+        let chroma = compute_chroma(&audio, 44100);
+        assert_eq!(chroma.len(), 12);
+        let max = chroma.iter().cloned().fold(0.0f32, f32::max);
+        assert!(
+            (max - 1.0).abs() < 1e-4,
+            "max bin should normalize to 1, got {max}"
+        );
+        assert!(chroma.iter().all(|&c| c.is_finite() && c >= 0.0));
+    }
+
+    #[test]
+    fn chroma_of_tiny_input_is_safe() {
+        let audio = vec![0i16; 100];
+        let chroma = compute_chroma(&audio, 44100);
+        assert_eq!(chroma.len(), 12);
+        assert!(chroma.iter().all(|&c| c.is_finite()));
+    }
+
+    #[test]
+    fn extract_rejects_empty_input() {
+        assert!(AudioFeatureExtractor::extract(&[], 44100).is_err());
+    }
 }

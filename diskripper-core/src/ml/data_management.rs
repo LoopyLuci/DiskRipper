@@ -9,7 +9,6 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tracing::info;
 
 use crate::error::DiskRipperError;
 
@@ -81,8 +80,8 @@ impl DataManager {
         for entry in std::fs::read_dir(&self.data_dir)
             .map_err(|e| DiskRipperError::Io(format!("Failed to read data dir: {}", e)))?
         {
-            let entry = entry
-                .map_err(|e| DiskRipperError::Io(format!("Failed to read entry: {}", e)))?;
+            let entry =
+                entry.map_err(|e| DiskRipperError::Io(format!("Failed to read entry: {}", e)))?;
 
             if entry.path().extension().and_then(|e| e.to_str()) == Some("json") {
                 let json = std::fs::read_to_string(entry.path())
@@ -115,7 +114,7 @@ impl DataManager {
     }
 
     /// Augment audio data with various transformations
-    pub fn augment_audio(&self, audio_data: &[i16], sample_rate: u32) -> Vec<Vec<i16>> {
+    pub fn augment_audio(&self, audio_data: &[i16], _sample_rate: u32) -> Vec<Vec<i16>> {
         let mut augmented = Vec::new();
 
         // Original

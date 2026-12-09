@@ -33,7 +33,7 @@ impl NativeDriveHandle {
     pub fn handle(&self) -> Found::HANDLE {
         self.handle
     }
-    
+
     /// Get the drive path
     pub fn path(&self) -> &str {
         &self.path
@@ -71,7 +71,8 @@ impl NativeDriveHandle {
     /// Convert drive path to raw device path
     fn to_raw_device_path(drive_path: &str) -> Vec<u16> {
         let clean = drive_path.trim_end_matches('\\');
-        let device_str = if clean.len() == 1 && clean.chars().next().unwrap().is_ascii_alphabetic() {
+        let device_str = if clean.len() == 1 && clean.chars().next().unwrap().is_ascii_alphabetic()
+        {
             format!(r"\\.\{}:", clean.to_uppercase())
         } else if clean.len() == 2 && clean.ends_with(':') {
             format!(r"\\.\{}", clean.to_uppercase())

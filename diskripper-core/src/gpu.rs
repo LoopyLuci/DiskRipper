@@ -5,9 +5,9 @@
 //! - Multi-GPU support (NVIDIA CUDA, Apple Metal, OpenCL)
 //! - Automatic fallback to CPU when GPU unavailable
 
+use crate::error::DiskRipperError;
 use serde::{Deserialize, Serialize};
 use tracing::info;
-use crate::error::DiskRipperError;
 
 /// GPU device information
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,7 +83,10 @@ impl GpuAccelerator {
     /// Detect NVIDIA GPUs
     fn detect_nvidia() -> Option<Vec<GpuDevice>> {
         let output = std::process::Command::new("nvidia-smi")
-            .args(["--query-gpu=name,memory.total,compute_units", "--format=csv,noheader"])
+            .args([
+                "--query-gpu=name,memory.total,compute_units",
+                "--format=csv,noheader",
+            ])
             .output()
             .ok()?;
 
@@ -164,7 +167,9 @@ impl GpuAccelerator {
                 if !name.is_empty() {
                     let device_type = if name.to_lowercase().contains("nvidia") {
                         GpuType::Nvidia
-                    } else if name.to_lowercase().contains("amd") || name.to_lowercase().contains("radeon") {
+                    } else if name.to_lowercase().contains("amd")
+                        || name.to_lowercase().contains("radeon")
+                    {
                         GpuType::Amd
                     } else if name.to_lowercase().contains("intel") {
                         GpuType::Intel
@@ -181,7 +186,11 @@ impl GpuAccelerator {
                     });
                 }
             }
-            if devices.is_empty() { None } else { Some(devices) }
+            if devices.is_empty() {
+                None
+            } else {
+                Some(devices)
+            }
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -208,15 +217,14 @@ impl GpuAccelerator {
     pub fn compute_checksum(&self, data: &[u8]) -> Result<GpuChecksumResult, DiskRipperError> {
         let start = std::time::Instant::now();
 
-        let hash = if let Some(device) = self.active_device() {
-            // Try GPU acceleration
-            match device.device_type {
-                GpuType::Nvidia => self.gpu_crc32_cuda(data).unwrap_or_else(|_| Self::cpu_crc32(data)),
-                GpuType::AppleSilicon => self.gpu_crc32_metal(data).unwrap_or_else(|_| Self::cpu_crc32(data)),
-                _ => Self::cpu_crc32(data),
-            }
+        // No GPU kernel is bundled, so checksums are always computed on
+        // the CPU; `device_used` reports that truthfully even when a GPU
+        // device was detected.
+        let hash = Self::cpu_crc32(data);
+        let device_used = if self.active_device().is_some() {
+            "CPU (no GPU kernel bundled)".to_string()
         } else {
-            Self::cpu_crc32(data)
+            "CPU".to_string()
         };
 
         let duration = start.elapsed();
@@ -225,9 +233,7 @@ impl GpuAccelerator {
 
         Ok(GpuChecksumResult {
             hash,
-            device_used: self.active_device()
-                .map(|d| d.name.clone())
-                .unwrap_or_else(|| "CPU".to_string()),
+            device_used,
             duration_ms,
             throughput_mbps,
         })
@@ -240,16 +246,23 @@ impl GpuAccelerator {
         format!("{:08x}", hasher.finalize())
     }
 
-    /// GPU-accelerated CRC32 via CUDA
+    /// GPU-accelerated CRC32 via CUDA: no CUDA kernel is bundled, so this
+    /// always reports unavailable and callers fall back to the CPU path
+    /// (which is what `compute_checksum` does).
+    #[allow(dead_code)]
     fn gpu_crc32_cuda(&self, _data: &[u8]) -> Result<String, DiskRipperError> {
-        // In a real implementation, this would use CUDA kernels
-        // For now, fall back to CPU
-        Err(DiskRipperError::Io("CUDA not implemented".to_string()))
+        Err(DiskRipperError::Io("CUDA kernel not bundled".to_string()))
     }
 
-    /// GPU-accelerated CRC32 via Metal
+    /// GPU-accelerated CRC32 via Metal: no Metal kernel is bundled.
+    #[allow(dead_code)]
     fn gpu_crc32_metal(&self, _data: &[u8]) -> Result<String, DiskRipperError> {
-        // In a real implementation, this would use Metal compute shaders
-        Err(DiskRipperError::Io("Metal not implemented".to_string()))
+        Err(DiskRipperError::Io("Metal kernel not bundled".to_string()))
+    }
+}
+
+impl Default for GpuAccelerator {
+    fn default() -> Self {
+        Self::new()
     }
 }

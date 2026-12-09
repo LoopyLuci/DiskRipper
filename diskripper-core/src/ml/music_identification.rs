@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tracing::info;
@@ -17,8 +18,9 @@ use crate::error::DiskRipperError;
 /// Music identifier
 pub struct MusicIdentifier {
     model_dir: std::path::PathBuf,
-    /// Database of known music tracks
-    music_db: HashMap<u64, MusicEntry>,
+    /// Database of known music tracks. Behind a Mutex so entries can be
+    /// added/seeding through a shared pipeline (`&self` throughout).
+    music_db: Arc<Mutex<HashMap<u64, MusicEntry>>>,
 }
 
 /// Music entry in database
@@ -62,34 +64,40 @@ impl MusicIdentifier {
 
         Ok(Self {
             model_dir: model_dir.to_path_buf(),
-            music_db,
+            music_db: Arc::new(Mutex::new(music_db)),
         })
     }
 
     /// Identify music from fingerprint hash
     pub fn identify(&self, fingerprint_hash: u64) -> Option<MusicResult> {
-        self.music_db.get(&fingerprint_hash).map(|entry| {
-            let confidence = if entry.confirmations > 0 {
-                0.9 + (entry.confirmations as f64 * 0.01).min(0.1)
-            } else {
-                0.7
-            };
+        self.music_db
+            .lock()
+            .unwrap()
+            .get(&fingerprint_hash)
+            .cloned()
+            .map(|entry| {
+                let confidence = if entry.confirmations > 0 {
+                    0.9 + (entry.confirmations as f64 * 0.01).min(0.1)
+                } else {
+                    0.7
+                };
 
-            MusicResult {
-                confidence,
-                title: entry.title.clone(),
-                artist: entry.artist.clone(),
-                album: entry.album.clone(),
-                genre: entry.genre.clone(),
-                year: entry.year,
-                track_number: entry.track_number,
-            }
-        })
+                MusicResult {
+                    confidence,
+                    title: entry.title.clone(),
+                    artist: entry.artist.clone(),
+                    album: entry.album.clone(),
+                    genre: entry.genre.clone(),
+                    year: entry.year,
+                    track_number: entry.track_number,
+                }
+            })
     }
 
-    /// Add music entry to database
+    /// Add (or replace) a music entry in the database and persist it.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_entry(
-        &mut self,
+        &self,
         fingerprint_hash: u64,
         title: &str,
         artist: &str,
@@ -112,7 +120,10 @@ impl MusicIdentifier {
             confirmations: 1,
         };
 
-        self.music_db.insert(fingerprint_hash, entry);
+        self.music_db
+            .lock()
+            .unwrap()
+            .insert(fingerprint_hash, entry);
         self.save_database()?;
 
         info!("Added music entry: {} - {}", artist, title);
@@ -120,18 +131,28 @@ impl MusicIdentifier {
     }
 
     /// Confirm a music identification (increases confidence)
-    pub fn confirm(&mut self, fingerprint_hash: u64) -> Result<(), DiskRipperError> {
-        if let Some(entry) = self.music_db.get_mut(&fingerprint_hash) {
-            entry.confirmations += 1;
-            self.save_database()?;
+    pub fn confirm(&self, fingerprint_hash: u64) -> Result<(), DiskRipperError> {
+        {
+            let mut db = self.music_db.lock().unwrap();
+            if let Some(entry) = db.get_mut(&fingerprint_hash) {
+                entry.confirmations += 1;
+            } else {
+                return Ok(());
+            }
         }
-        Ok(())
+        self.save_database()
+    }
+
+    /// Number of entries currently in the local database.
+    pub fn entry_count(&self) -> usize {
+        self.music_db.lock().unwrap().len()
     }
 
     /// Save database to disk
     fn save_database(&self) -> Result<(), DiskRipperError> {
         let db_path = self.model_dir.join("music_database.json");
-        let json = serde_json::to_string_pretty(&self.music_db)
+        let snapshot = self.music_db.lock().unwrap().clone();
+        let json = serde_json::to_string_pretty(&snapshot)
             .map_err(|e| DiskRipperError::Io(format!("Failed to serialize music db: {}", e)))?;
         std::fs::write(&db_path, json)
             .map_err(|e| DiskRipperError::Io(format!("Failed to write music db: {}", e)))?;

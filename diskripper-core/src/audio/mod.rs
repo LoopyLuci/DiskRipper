@@ -62,7 +62,12 @@ impl AudioCdReader {
 
     /// Read multiple audio sectors
     pub fn read_audio_sectors(&self, start_sector: u64, num_sectors: u32) -> io::Result<Vec<u8>> {
-        read_raw_sectors(&self.drive_path, start_sector, num_sectors, CD_DA_SECTOR_SIZE)
+        read_raw_sectors(
+            &self.drive_path,
+            start_sector,
+            num_sectors,
+            CD_DA_SECTOR_SIZE,
+        )
     }
 
     /// Read and verify a sector with jitter correction
@@ -128,7 +133,7 @@ impl AudioCdReader {
         #[cfg(target_os = "macos")]
         let toc = self.parse_toc_macos()?;
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-        let toc = self.parse_toc_fallback();
+        return Err(io::Error::other("TOC parsing unsupported on this platform"));
 
         self.toc = Some(toc.clone());
         Ok(toc)
@@ -162,7 +167,11 @@ impl AudioCdReader {
             let json = String::from_utf8_lossy(&output.stdout);
             self.parse_windows_toc_json(&json)
         } else {
-            Ok(self.parse_toc_fallback())
+            Err(io::Error::other(format!(
+                "Windows TOC lookup failed for {}: {}",
+                self.drive_path,
+                String::from_utf8_lossy(&output.stderr)
+            )))
         }
     }
 
@@ -171,7 +180,7 @@ impl AudioCdReader {
         // Parse Windows WMI JSON output for track info
         // This is a simplified parser - real implementation would use serde_json
         let mut tracks = Vec::new();
-        
+
         // Extract track count from JSON
         if let Some(tracks_idx) = json.find("\"Tracks\"") {
             if let Some(colon_idx) = json[tracks_idx..].find(':') {
@@ -188,7 +197,8 @@ impl AudioCdReader {
                                 track_number: (i + 1) as u8,
                                 start_sector: start,
                                 end_sector: end,
-                                duration_seconds: (end - start + 1) as f64 / CD_DA_SECTORS_PER_SECOND as f64,
+                                duration_seconds: (end - start + 1) as f64
+                                    / CD_DA_SECTORS_PER_SECOND as f64,
                                 is_audio: true,
                             });
                             current_sector = end + 1;
@@ -199,104 +209,163 @@ impl AudioCdReader {
         }
 
         if tracks.is_empty() {
-            Ok(self.parse_toc_fallback())
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("no tracks parsed from Windows TOC for {}", self.drive_path),
+            ))
         } else {
             Ok(tracks)
         }
     }
 
-    /// Parse TOC on Linux using ioctl
+    /// Parse TOC on Linux using the CDROMREADTOC ioctl.
+    ///
+    /// The `libc` crate does not expose the cdrom ioctl structs/constants on
+    /// Linux, so they are defined locally here (linux/cdrom.h):
+    /// - CDROMREADTOCHDR = 0x5301, CDROMREADTOCENTRY = 0x5303
+    /// - CDROM_LBA = 0x01 (address format), CDROM_DATA_TRACK = 0x04 (ctrl bit)
+    /// - CDROM_LEADOUT = 0xAA
     #[cfg(target_os = "linux")]
     fn parse_toc_linux(&self) -> io::Result<Vec<TrackInfo>> {
         use std::fs::File;
         use std::os::unix::io::AsRawFd;
-        use libc::{c_ulong, ioctl, CDROMREADTOCHDR, CDROMREADTOCENTRY, CDROM_LBA, CDROM_MSF, CDROM_DATA_TRACK, CDROM_LEADOUT};
+
+        const CDROMREADTOCHDR: libc::c_ulong = 0x5301;
+        const CDROMREADTOCENTRY: libc::c_ulong = 0x5303;
+        const CDROM_LBA: u8 = 0x01;
+        const CDROM_DATA_TRACK: u8 = 0x04;
+        const CDROM_LEADOUT: u8 = 0xAA;
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct CdromMsf {
+            cdmsf_min: u8,
+            cdmsf_sec: u8,
+            cdmsf_frame: u8,
+        }
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        union CdromAddr {
+            msf: CdromMsf,
+            lba: i32,
+        }
+
+        #[repr(C)]
+        struct CdromTochdr {
+            cdth_trk0: u8,
+            cdth_trk1: u8,
+        }
+
+        #[repr(C)]
+        struct CdromTocentry {
+            cdte_track: u8,
+            cdte_adr: u8,
+            cdte_ctrl: u8,
+            cdte_format: u8,
+            cdte_addr: CdromAddr,
+            cdte_datamode: u8,
+        }
+
+        fn lba_of(entry: &CdromTocentry) -> u64 {
+            // SAFETY: in LBA format the union holds an i32 LBA.
+            unsafe { entry.cdte_addr.lba as u32 as u64 }
+        }
+
+        fn ioctl_entry(fd: i32, track: u8) -> io::Result<CdromTocentry> {
+            let mut entry = CdromTocentry {
+                cdte_track: track,
+                cdte_adr: 0,
+                cdte_ctrl: 0,
+                cdte_format: CDROM_LBA,
+                cdte_addr: CdromAddr { lba: 0 },
+                cdte_datamode: 0,
+            };
+            let result = unsafe { libc::ioctl(fd, CDROMREADTOCENTRY, &mut entry) };
+            if result < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(entry)
+        }
 
         let file = File::open(&self.drive_path)?;
         let fd = file.as_raw_fd();
 
-        // Read TOC header
-        let mut toc_hdr = libc::cdrom_tochdr {
+        let mut toc_hdr = CdromTochdr {
             cdth_trk0: 0,
             cdth_trk1: 0,
         };
-
-        let result = unsafe {
-            ioctl(fd, CDROMREADTOCHDR as c_ulong, &mut toc_hdr)
-        };
-
+        let result = unsafe { libc::ioctl(fd, CDROMREADTOCHDR, &mut toc_hdr) };
         if result < 0 {
-            return Ok(self.parse_toc_fallback());
+            return Err(io::Error::other(format!(
+                "CDROMREADTOCHDR failed for {}: {}",
+                self.drive_path,
+                io::Error::last_os_error()
+            )));
         }
 
-        let mut tracks = Vec::new();
         let first_track = toc_hdr.cdth_trk0;
         let last_track = toc_hdr.cdth_trk1;
+        if first_track == 0 || last_track < first_track {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "invalid TOC header for {}: first={first_track} last={last_track}",
+                    self.drive_path
+                ),
+            ));
+        }
 
-        // Read each track entry
-        let mut current_sector = 0u64;
+        // Collect (track_number, start_lba, is_audio) for each track, then
+        // the lead-out, then derive end sectors from successive starts.
+        let mut starts: Vec<(u8, u64, bool)> = Vec::new();
         for track_num in first_track..=last_track {
-            let mut entry = libc::cdrom_tocentry {
-                cdte_track: track_num,
-                cdte_adr: 0,
-                cdte_ctrl: 0,
-                cdte_format: CDROM_LBA as u8,
-                cdte_addr: libc::cdrom_addr { cdmsf_frame: 0, cdmsf_sec: 0, cdmsf_min: 0 },
-                cdte_datamode: 0,
-            };
+            let entry = ioctl_entry(fd, track_num)?;
+            let is_audio = (entry.cdte_ctrl & CDROM_DATA_TRACK) == 0;
+            starts.push((track_num, lba_of(&entry), is_audio));
+        }
+        let leadout_lba = ioctl_entry(fd, CDROM_LEADOUT).map(|e| lba_of(&e)).ok();
+        if let Some(leadout) = leadout_lba {
+            starts.push((CDROM_LEADOUT, leadout, true));
+        }
 
-            let result = unsafe {
-                ioctl(fd, CDROMREADTOCENTRY as c_ulong, &mut entry)
-            };
+        Ok(Self::build_tracks(&starts))
+    }
 
-            if result < 0 {
+    /// Build TrackInfo entries from (track_number, start_lba, is_audio)
+    /// triples in ascending LBA order. Each track's end sector is the next
+    /// track's start minus one; the final entry uses its start as the end
+    /// sentinel and is dropped when it is the lead-out (0xAA).
+    #[allow(dead_code)]
+    fn build_tracks(starts: &[(u8, u64, bool)]) -> Vec<TrackInfo> {
+        let mut tracks: Vec<TrackInfo> = Vec::new();
+        for (i, &(track_number, start, is_audio)) in starts.iter().enumerate() {
+            if track_number == 0xAA {
+                // Lead-out only terminates the previous track.
+                if let Some(prev) = tracks.last_mut()
+                    && start > prev.start_sector
+                {
+                    prev.end_sector = start - 1;
+                    prev.duration_seconds = (prev.end_sector - prev.start_sector + 1) as f64
+                        / CD_DA_SECTORS_PER_SECOND as f64;
+                }
                 continue;
             }
-
-            let start_sector = entry.cdte_addr.cdmsf_frame as u64;
-            let is_audio = (entry.cdte_ctrl & CDROM_DATA_TRACK as u8) == 0;
-
+            let end = if i + 1 < starts.len() {
+                starts[i + 1].1.saturating_sub(1)
+            } else {
+                start
+            };
+            let count = end + 1 - start;
             tracks.push(TrackInfo {
-                track_number: track_num,
-                start_sector: current_sector,
-                end_sector: start_sector,
-                duration_seconds: (start_sector - current_sector) as f64 / CD_DA_SECTORS_PER_SECOND as f64,
+                track_number,
+                start_sector: start,
+                end_sector: end,
+                duration_seconds: count as f64 / CD_DA_SECTORS_PER_SECOND as f64,
                 is_audio,
             });
-
-            current_sector = start_sector;
         }
-
-        // Add lead-out track
-        let mut leadout = libc::cdrom_tocentry {
-            cdte_track: CDROM_LEADOUT as u8,
-            cdte_adr: 0,
-            cdte_ctrl: 0,
-            cdte_format: CDROM_LBA as u8,
-            cdte_addr: libc::cdrom_addr { cdmsf_frame: 0, cdmsf_sec: 0, cdmsf_min: 0 },
-            cdte_datamode: 0,
-        };
-
-        let result = unsafe {
-            ioctl(fd, CDROMREADTOCENTRY as c_ulong, &mut leadout)
-        };
-
-        if result >= 0 {
-            let leadout_sector = leadout.cdte_addr.cdmsf_frame as u64;
-            tracks.push(TrackInfo {
-                track_number: 0xAA, // Lead-out
-                start_sector: current_sector,
-                end_sector: leadout_sector,
-                duration_seconds: (leadout_sector - current_sector) as f64 / CD_DA_SECTORS_PER_SECOND as f64,
-                is_audio: true,
-            });
-        }
-
-        if tracks.is_empty() {
-            Ok(self.parse_toc_fallback())
-        } else {
-            Ok(tracks)
-        }
+        tracks
     }
 
     /// Parse TOC on macOS using IOKit
@@ -312,7 +381,11 @@ impl AudioCdReader {
             let info = String::from_utf8_lossy(&output.stdout);
             self.parse_macos_toc(&info)
         } else {
-            Ok(self.parse_toc_fallback())
+            Err(io::Error::other(format!(
+                "diskutil info failed for {}: {}",
+                self.drive_path,
+                String::from_utf8_lossy(&output.stderr)
+            )))
         }
     }
 
@@ -344,7 +417,8 @@ impl AudioCdReader {
                                 track_number: track_num,
                                 start_sector: current_sector,
                                 end_sector,
-                                duration_seconds: (end_sector - current_sector) as f64 / CD_DA_SECTORS_PER_SECOND as f64,
+                                duration_seconds: (end_sector - current_sector) as f64
+                                    / CD_DA_SECTORS_PER_SECOND as f64,
                                 is_audio: true,
                             });
                             current_sector = end_sector + 1;
@@ -355,13 +429,22 @@ impl AudioCdReader {
         }
 
         if tracks.is_empty() {
-            Ok(self.parse_toc_fallback())
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "no tracks parsed from diskutil output for {}",
+                    self.drive_path
+                ),
+            ))
         } else {
             Ok(tracks)
         }
     }
 
-    /// Fallback TOC parser - creates a single track for the whole disc
+    /// Explicit fallback - creates a single track for the whole disc.
+    /// `parse_toc` no longer calls this silently; it is retained for
+    /// callers/tests that knowingly want a whole-disc approximation.
+    #[allow(dead_code)]
     fn parse_toc_fallback(&self) -> Vec<TrackInfo> {
         vec![TrackInfo {
             track_number: 1,
@@ -404,7 +487,7 @@ impl WavHeader {
     /// Generate a WAV header for CD-DA audio
     pub fn new_cd_da(data_size: u32) -> Vec<u8> {
         let mut header = Vec::with_capacity(44);
-        let byte_rate = CD_DA_SAMPLE_RATE * CD_DA_CHANNELS as u32 * CD_DA_BYTES_PER_SAMPLE;
+        let byte_rate = CD_DA_SAMPLE_RATE * CD_DA_CHANNELS * CD_DA_BYTES_PER_SAMPLE;
         let block_align = CD_DA_CHANNELS as u16 * CD_DA_BYTES_PER_SAMPLE as u16;
 
         // RIFF chunk
@@ -441,10 +524,8 @@ pub fn extract_audio_track(
     use std::fs::File;
     use std::io::Write;
 
-    let reader = AudioCdReader::new(
-        drive_path.to_string_lossy().to_string(),
-        num_sectors,
-    ).with_jitter_correction(jitter_correction);
+    let reader = AudioCdReader::new(drive_path.to_string_lossy().to_string(), num_sectors)
+        .with_jitter_correction(jitter_correction);
 
     let data_size = (num_sectors as u32) * CD_DA_SECTOR_SIZE;
     let header = WavHeader::new_cd_da(data_size);
@@ -505,8 +586,8 @@ mod tests {
     #[test]
     fn test_verify_audio_sector_valid() {
         let mut data = vec![0u8; 2352];
-        for i in 0..100 {
-            data[i] = (i % 256) as u8;
+        for (i, byte) in data.iter_mut().take(100).enumerate() {
+            *byte = (i % 256) as u8;
         }
         assert!(AudioCdReader::verify_audio_sector(&data));
     }
@@ -548,5 +629,38 @@ mod tests {
         assert_eq!(toc.len(), 1);
         assert_eq!(toc[0].track_number, 1);
         assert_eq!(toc[0].start_sector, 0);
+    }
+
+    #[test]
+    fn test_build_tracks_with_leadout() {
+        let starts = [
+            (1u8, 0u64, true),
+            (2u8, 7500u64, true),
+            (3u8, 15000u64, false),
+            (0xAAu8, 22500u64, true),
+        ];
+        let tracks = AudioCdReader::build_tracks(&starts);
+        assert_eq!(tracks.len(), 3);
+        assert_eq!((tracks[0].start_sector, tracks[0].end_sector), (0, 7499));
+        assert_eq!(
+            (tracks[1].start_sector, tracks[1].end_sector),
+            (7500, 14_999)
+        );
+        assert_eq!(
+            (tracks[2].start_sector, tracks[2].end_sector),
+            (15_000, 22_499)
+        );
+        assert!(tracks[0].is_audio);
+        assert!(!tracks[2].is_audio);
+        assert_eq!(tracks[0].sector_count(), 7500);
+    }
+
+    #[test]
+    fn test_build_tracks_without_leadout() {
+        let starts = [(1u8, 0u64, true), (2u8, 100u64, true)];
+        let tracks = AudioCdReader::build_tracks(&starts);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].end_sector, 99);
+        assert_eq!(tracks[1].end_sector, 100);
     }
 }

@@ -5,8 +5,6 @@
 //! - Eject/load via SCSI START STOP UNIT command
 //! - Disc quality metrics (C1/C2 errors, jitter, BLER)
 
-use std::io;
-
 use tracing::{info, warn};
 
 use crate::error::DiskRipperError;
@@ -85,10 +83,18 @@ impl DriveController {
             Ok(())
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(all(not(target_os = "windows"), target_os = "linux"))]
+        {
+            crate::filesystem::linux_sg::start_stop_unit(drive_path, command)
+                .map_err(|e| DiskRipperError::Io(e.to_string()))
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {
             let _ = (drive_path, command);
-            Err(DiskRipperError::UnsupportedDisc("Drive control only supported on Windows".to_string()))
+            Err(DiskRipperError::UnsupportedDisc(
+                "Drive eject/load is only supported on Windows and Linux".to_string(),
+            ))
         }
     }
 
@@ -149,7 +155,9 @@ impl DriveController {
         #[cfg(not(target_os = "windows"))]
         {
             let _ = (drive_path, speed_x);
-            Err(DiskRipperError::UnsupportedDisc("Read speed control only supported on Windows".to_string()))
+            Err(DiskRipperError::UnsupportedDisc(
+                "Read speed control only supported on Windows".to_string(),
+            ))
         }
     }
 
@@ -208,7 +216,10 @@ impl DiscQualityScanner {
     /// Scan disc quality by reading sectors and counting errors
     ///
     /// Returns quality metrics for the disc.
-    pub fn scan_quality(drive_path: &str, num_sectors: u32) -> Result<DiscQuality, DiskRipperError> {
+    pub fn scan_quality(
+        drive_path: &str,
+        num_sectors: u32,
+    ) -> Result<DiscQuality, DiskRipperError> {
         info!("Scanning disc quality for {} sectors", num_sectors);
 
         let mut c1_errors: u64 = 0;
@@ -256,20 +267,36 @@ impl DiscQualityScanner {
         })
     }
 
-    /// Read a single sector and measure quality
-    fn read_sector_with_quality(_drive_path: &str, _sector: u32) -> Result<SectorQuality, DiskRipperError> {
-        // Placeholder: In production, this would:
-        // 1. Read sector with subchannel data
-        // 2. Count C1/C2 errors from error flags
-        // 3. Measure jitter from read timing
-        // 4. Count retries needed
-
-        Ok(SectorQuality {
-            c1_errors: 0,
-            c2_errors: 0,
-            retries: 0,
-            jitter: 0.0,
-        })
+    /// Read a single sector and measure quality.
+    ///
+    /// Reads the sector with up to 3 attempts. `retries` is the number of
+    /// failed attempts before a successful read and `jitter` is the
+    /// successful read latency in milliseconds (a proxy: true C1/C2 error
+    /// counts require subchannel error flags, which are not available from
+    /// a plain data-sector read, so they are reported as 0 here; sectors
+    /// that cannot be read at all are counted as C2 errors by the caller).
+    fn read_sector_with_quality(
+        drive_path: &str,
+        sector: u32,
+    ) -> Result<SectorQuality, DiskRipperError> {
+        let mut last_err: Option<DiskRipperError> = None;
+        for attempt in 0..3u32 {
+            let started = std::time::Instant::now();
+            match crate::filesystem::reader::read_raw_sectors(drive_path, sector as u64, 1, 2048) {
+                Ok(_data) => {
+                    return Ok(SectorQuality {
+                        c1_errors: 0,
+                        c2_errors: 0,
+                        retries: attempt,
+                        jitter: started.elapsed().as_secs_f64() * 1000.0,
+                    });
+                }
+                Err(e) => {
+                    last_err = Some(DiskRipperError::ReadError(e.to_string()));
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| DiskRipperError::ReadError("unreadable sector".to_string())))
     }
 }
 
@@ -382,7 +409,8 @@ impl ParanoidRipper {
 
         for i in 0..num_sectors {
             let sector = start_sector + i as u64;
-            let data = Self::read_sector_paranoid(drive_path, sector, config)?;
+            let (data, sector_mismatches) = Self::read_sector_paranoid(drive_path, sector, config)?;
+            mismatches += sector_mismatches;
             result.extend_from_slice(&data);
         }
 
@@ -396,12 +424,15 @@ impl ParanoidRipper {
         Ok(result)
     }
 
-    /// Read a single sector multiple times and compare
+    /// Read a single sector multiple times and compare.
+    ///
+    /// Returns the chosen sector data (majority vote, or the first read)
+    /// and how many of the individual reads disagreed with it.
     fn read_sector_paranoid(
         drive_path: &str,
         sector: u64,
         config: &ParanoidConfig,
-    ) -> Result<Vec<u8>, DiskRipperError> {
+    ) -> Result<(Vec<u8>, u32), DiskRipperError> {
         let mut reads: Vec<Vec<u8>> = Vec::new();
 
         for _ in 0..config.read_count {
@@ -420,19 +451,19 @@ impl ParanoidRipper {
             )));
         }
 
-        if config.majority_vote && reads.len() > 1 {
-            // Use majority vote
-            Self::majority_vote(&reads)
+        let chosen = if config.majority_vote && reads.len() > 1 {
+            Self::majority_vote(&reads)?
         } else {
-            // Use first successful read
-            Ok(reads[0].clone())
-        }
+            reads[0].clone()
+        };
+        let mismatches = reads.iter().filter(|r| **r != chosen).count() as u32;
+        Ok((chosen, mismatches))
     }
 
-    /// Read a single sector
-    fn read_sector(_drive_path: &str, _sector: u64) -> Result<Vec<u8>, DiskRipperError> {
-        // Placeholder: In production, this would use the native drive handle
-        Ok(vec![0u8; 2352])
+    /// Read a single 2352-byte CD-DA sector from the raw device.
+    fn read_sector(drive_path: &str, sector: u64) -> Result<Vec<u8>, DiskRipperError> {
+        crate::filesystem::reader::read_raw_cdda(drive_path, sector, 1)
+            .map_err(|e| DiskRipperError::ReadError(format!("sector {}: {}", sector, e)))
     }
 
     /// Majority vote on multiple reads
@@ -440,7 +471,9 @@ impl ParanoidRipper {
     /// For each byte position, use the value that appears most often.
     fn majority_vote(reads: &[Vec<u8>]) -> Result<Vec<u8>, DiskRipperError> {
         if reads.is_empty() {
-            return Err(DiskRipperError::ReadError("No reads to vote on".to_string()));
+            return Err(DiskRipperError::ReadError(
+                "No reads to vote on".to_string(),
+            ));
         }
 
         let len = reads[0].len();
