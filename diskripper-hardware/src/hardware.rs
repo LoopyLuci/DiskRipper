@@ -443,11 +443,6 @@ fn unescape_mount(path: &str) -> String {
     out
 }
 
-#[cfg(not(target_os = "linux"))]
-fn unescape_mount(path: String) -> String {
-    path
-}
-
 /// Probe one sector through the backend, falling back to an OS-level open
 /// for backends that do not expose a read capability.
 impl Hardware {

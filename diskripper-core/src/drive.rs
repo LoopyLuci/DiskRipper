@@ -125,7 +125,7 @@ mod windows {
         std::thread::spawn(move || {
             let result = || {
                 let output = Command::new("powershell")
-                    .args(&[
+                    .args([
                         "-NoProfile",
                         "-Command",
                         "Get-CimInstance -ClassName Win32_LogicalDisk -OperationTimeoutSec 10 | Select-Object DeviceID, DriveType, VolumeName | ConvertTo-Json",

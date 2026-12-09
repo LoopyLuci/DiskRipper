@@ -230,14 +230,15 @@ mod macos_impl {
         }
 
         fn capabilities(&self, path: &Path) -> Capabilities {
-            let mut caps = Capabilities::default();
-            caps.test_unit_ready = self.test_unit_ready(path).unwrap_or(false);
-            caps.read_raw_sectors = self
-                .read_sectors(path, 0, 1, 2048, false)
-                .map(|b| !b.is_empty())
-                .unwrap_or(false);
-            caps.eject = self.supports_eject();
-            caps
+            Capabilities {
+                test_unit_ready: self.test_unit_ready(path).unwrap_or(false),
+                read_raw_sectors: self
+                    .read_sectors(path, 0, 1, 2048, false)
+                    .map(|b| !b.is_empty())
+                    .unwrap_or(false),
+                eject: self.supports_eject(),
+                ..Default::default()
+            }
         }
     }
 }
@@ -250,7 +251,7 @@ mod windows_impl {
 
     use crate::backend::Backend;
     use crate::error::HardwareError;
-    use crate::types::{BackendKind, Capacity, DeviceInfo, Sense, StartStop, Toc};
+    use crate::types::{BackendKind, Capabilities, Capacity, DeviceInfo, Sense, StartStop, Toc};
 
     pub struct WindowsBackend;
 
@@ -286,7 +287,7 @@ mod windows_impl {
                 .iter()
                 .filter_map(|v| {
                     let drive = v.get("Drive")?.as_str()?.trim();
-                    let path = format!(r"\\.\{}:", drive.trim_end(':'));
+                    let path = format!(r"\\.\{}:", drive.trim_end_matches(':'));
                     Some(DeviceInfo {
                         path: Path::new(&path).to_path_buf(),
                         model: v
@@ -408,13 +409,14 @@ mod windows_impl {
         }
 
         fn capabilities(&self, path: &Path) -> Capabilities {
-            let mut caps = Capabilities::default();
-            caps.test_unit_ready = self.test_unit_ready(path).unwrap_or(false);
-            caps.read_raw_sectors = self
-                .read_sectors(path, 0, 1, 2048, false)
-                .map(|b| !b.is_empty())
-                .unwrap_or(false);
-            caps
+            Capabilities {
+                test_unit_ready: self.test_unit_ready(path).unwrap_or(false),
+                read_raw_sectors: self
+                    .read_sectors(path, 0, 1, 2048, false)
+                    .map(|b| !b.is_empty())
+                    .unwrap_or(false),
+                ..Default::default()
+            }
         }
     }
 }

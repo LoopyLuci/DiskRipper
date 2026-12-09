@@ -31,6 +31,7 @@ pub mod backend;
 pub mod commands;
 pub mod error;
 pub mod hardware;
+#[cfg(target_os = "linux")]
 pub mod linux;
 pub mod mock;
 pub mod platform;

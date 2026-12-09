@@ -12,10 +12,6 @@ use windows::Win32::System::IO;
 
 // Win32 constants
 const GENERIC_READ: u32 = 0x80000000;
-const FILE_SHARE_READ: u32 = 0x00000001;
-const FILE_SHARE_WRITE: u32 = 0x00000002;
-const OPEN_EXISTING: u32 = 3;
-const FILE_BEGIN: u32 = 0;
 
 // IOCTL codes
 const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007405C;

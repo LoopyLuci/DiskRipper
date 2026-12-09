@@ -182,27 +182,27 @@ impl AudioCdReader {
         let mut tracks = Vec::new();
 
         // Extract track count from JSON
-        if let Some(tracks_idx) = json.find("\"Tracks\"") {
-            if let Some(colon_idx) = json[tracks_idx..].find(':') {
-                let start = tracks_idx + colon_idx + 1;
-                if let Some(end) = json[start..].find(']') {
-                    let tracks_str = &json[start..start + end];
-                    // Parse track sectors
-                    let mut current_sector = 0u64;
-                    for (i, track_str) in tracks_str.split(',').enumerate() {
-                        if let Ok(sector) = track_str.trim().parse::<u64>() {
-                            let start = current_sector;
-                            let end = sector;
-                            tracks.push(TrackInfo {
-                                track_number: (i + 1) as u8,
-                                start_sector: start,
-                                end_sector: end,
-                                duration_seconds: (end - start + 1) as f64
-                                    / CD_DA_SECTORS_PER_SECOND as f64,
-                                is_audio: true,
-                            });
-                            current_sector = end + 1;
-                        }
+        if let Some(tracks_idx) = json.find("\"Tracks\"")
+            && let Some(colon_idx) = json[tracks_idx..].find(':')
+        {
+            let start = tracks_idx + colon_idx + 1;
+            if let Some(end) = json[start..].find(']') {
+                let tracks_str = &json[start..start + end];
+                // Parse track sectors
+                let mut current_sector = 0u64;
+                for (i, track_str) in tracks_str.split(',').enumerate() {
+                    if let Ok(sector) = track_str.trim().parse::<u64>() {
+                        let start = current_sector;
+                        let end = sector;
+                        tracks.push(TrackInfo {
+                            track_number: (i + 1) as u8,
+                            start_sector: start,
+                            end_sector: end,
+                            duration_seconds: (end - start + 1) as f64
+                                / CD_DA_SECTORS_PER_SECOND as f64,
+                            is_audio: true,
+                        });
+                        current_sector = end + 1;
                     }
                 }
             }
