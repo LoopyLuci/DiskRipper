@@ -28,7 +28,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxcb1-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev xvfb
+          sudo apt-get install -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-6 libwayland-dev libgl1-mesa-dev xvfb
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -159,7 +159,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxcb1-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev xvfb
+          sudo apt-get install -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-6 libwayland-dev libgl1-mesa-dev xvfb
 
       - name: Build native app and CLI
         run: cargo build --release --target ${{ matrix.target }} -p diskripper-app -p diskripper-core
