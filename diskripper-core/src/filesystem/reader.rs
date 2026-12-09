@@ -145,7 +145,19 @@ pub fn read_raw_sectors<P: AsRef<Path>>(
     num_sectors: u32,
     sector_size: u32,
 ) -> io::Result<Vec<u8>> {
-    let letter = drive_letter(drive_path.as_ref());
+    let path = drive_path.as_ref();
+    if !is_raw_device_path(&path.to_string_lossy()) {
+        // Regular file: the Windows helper expects a drive/device path, but
+        // the API/CLI and tests also verify against regular files. Read them
+        // like the Unix implementations instead of treating the path as a drive.
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
+        file.seek(SeekFrom::Start(start_sector * sector_size as u64))?;
+        let mut buf = vec![0u8; (num_sectors * sector_size) as usize];
+        file.read_exact(&mut buf)?;
+        return Ok(buf);
+    }
+    let letter = drive_letter(path);
     let total_bytes = (num_sectors * sector_size) as u64;
     let offset = start_sector * sector_size as u64;
     let args = vec![
@@ -164,7 +176,11 @@ pub fn read_raw_cdda<P: AsRef<Path>>(
     start_sector: u64,
     num_sectors: u32,
 ) -> io::Result<Vec<u8>> {
-    let letter = drive_letter(drive_path.as_ref());
+    let path = drive_path.as_ref();
+    if !is_raw_device_path(&path.to_string_lossy()) {
+        return read_raw_sectors(path, start_sector, num_sectors, 2352);
+    }
+    let letter = drive_letter(path);
     let offset = start_sector * 2352;
     let args = vec![
         "readcdda".to_string(),
@@ -258,7 +274,11 @@ pub fn read_raw_cdda<P: AsRef<Path>>(
 
 #[cfg(target_os = "windows")]
 pub fn get_disc_size<P: AsRef<Path>>(drive_path: P) -> io::Result<u64> {
-    let letter = drive_letter(drive_path.as_ref());
+    let path = drive_path.as_ref();
+    if !is_raw_device_path(&path.to_string_lossy()) {
+        return std::fs::metadata(path).map(|m| m.len());
+    }
+    let letter = drive_letter(path);
     let args = vec!["size".to_string(), letter];
     let output = run_raw_helper(&args)?;
     if !output.status.success() {

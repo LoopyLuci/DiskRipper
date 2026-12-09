@@ -97,7 +97,7 @@ jobs:
         run: python3 scripts/api_smoke.py target/debug/diskripper
 
       - name: Hardware acceptance (mock, including SIGKILL resume)
-        run: bash scripts/hardware-acceptance.sh --mock --sectors 300000 --bin target/debug/diskripper
+        run: bash scripts/hardware-acceptance.sh --mock --sectors 1000000 --bin target/debug/diskripper
 
   benchmark:
     name: Performance Benchmarks

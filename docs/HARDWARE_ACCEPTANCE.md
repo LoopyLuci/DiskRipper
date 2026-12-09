@@ -103,10 +103,9 @@ procedure in section 4 remains the manual/large-window check; use `--sectors
 20000` or `--full` when running the acceptance harness interactively.
 
 The CLI harness also runs a bounded window and kills it with SIGKILL after
-a checkpoint. The CI debug gate uses 300000 sectors (the debug binary is slow
-enough to cross the default 2-second checkpoint); the release/packaged binary
-is faster, so its gate uses 1000000 sectors to guarantee a checkpoint before
-the kill. Checkpoints are written atomically (temp file + rename), so the kill
+a checkpoint. The CI and release/packaged gates use 1000000 sectors so a checkpoint
+exists before the SIGKILL on any runner (the debug binary can be fast on CI
+runners). Checkpoints are written atomically (temp file + rename), so the kill
 cannot leave a truncated state; the resume compares every sector in the window
 with 0 mismatches. The report is legitimately `partial` and the CLI exits 1
 because the device is larger than the window (the partial-image guard); the

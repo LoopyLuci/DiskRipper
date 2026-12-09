@@ -25,9 +25,9 @@ cargo test -p diskripper-core verify_cancel_and_resume_from_checkpoint
 # a truncated state. A bounded window exits 1 through the partial-image guard
 # after fully comparing its sectors; the harness accepts that as a clean
 # window result. The core test above covers a full-disc resume (complete:true).
-# The debug CI gate uses 300000 sectors (the debug binary is slower and crosses
-# the default 2s checkpoint); the release/packaged binary is faster, so its gate
-# uses 1000000 sectors to ensure a checkpoint exists before the SIGKILL.
+# The CI gate uses 1000000 sectors (the debug binary can be fast on CI
+# runners); the release/packaged gate also uses 1000000 so a checkpoint
+# exists before the SIGKILL on any runner.
 bash scripts/hardware-acceptance.sh --mock --sectors 1000000 --bin target/release/diskripper
 
 # HTTP API: auth, jobs, hardware demo/dump, partial-image guard
