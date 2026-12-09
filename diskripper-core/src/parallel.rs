@@ -121,7 +121,7 @@ impl HardwareManager {
             let mut total: u64 = 0;
             let mut size = std::mem::size_of::<u64>();
             libc::sysctlbyname(
-                "hw.memsize\0".as_ptr() as *const i8,
+                c"hw.memsize".as_ptr(),
                 &mut total as *mut _ as *mut _,
                 &mut size,
                 std::ptr::null_mut(),

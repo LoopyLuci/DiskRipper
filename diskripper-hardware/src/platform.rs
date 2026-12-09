@@ -54,8 +54,7 @@ mod macos_impl {
 
             for line in text.lines() {
                 if let Some(rest) = line.trim_start().strip_prefix("/dev/disk") {
-                    if let Some((num, _)) =
-                        rest.find(|c: char| !c.is_ascii_digit()).map(|i| &rest[..i])
+                    if let Some(num) = rest.find(|c: char| !c.is_ascii_digit()).map(|i| &rest[..i])
                     {
                         if !num.is_empty() {
                             if let Some((_, block)) = current.take() {
@@ -115,7 +114,7 @@ mod macos_impl {
         block
             .lines()
             .next()
-            .and_then(|l| l.trim().split_whitespace().next())
+            .and_then(|l| l.split_whitespace().next())
             .filter(|p| p.starts_with("/dev/"))
             .unwrap_or("/dev/sr0")
             .to_string()

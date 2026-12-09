@@ -10,17 +10,7 @@ pub mod macos {
     use std::io;
     use std::path::Path;
 
-    // IOKit constants
-    const kIOCDMediaClass: *const i8 = b"IOCDMedia\0".as_ptr() as *const i8;
-    const kIODVDMediaClass: *const i8 = b"IODVDMedia\0".as_ptr() as *const i8;
-    const kIOBDMediaClass: *const i8 = b"IOBDMedia\0".as_ptr() as *const i8;
-    const kIODTPlatformDeviceClass: *const i8 = b"IODTPlatformDevice\0".as_ptr() as *const i8;
-
-    // SCSI command codes
-    const SCSIOP_READ_CD: u8 = 0xBE;
-    const SCSIOP_READ_TOC: u8 = 0x43;
-    const SCSIOP_READ_CAPACITY: u8 = 0x25;
-    const SCSIOP_TEST_UNIT_READY: u8 = 0x00;
+    use super::TocData;
 
     /// Check if IOKit is available (always true on macOS)
     pub fn is_iokit_available() -> bool {

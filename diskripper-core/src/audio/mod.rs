@@ -408,21 +408,21 @@ impl AudioCdReader {
                 // Parse track line: "Track 1: 0 -> 12345"
                 if line.contains("Track") {
                     let parts: Vec<&str> = line.split_whitespace().collect();
-                    if parts.len() >= 5 {
-                        if let (Ok(track_num), Ok(end_sector)) = (
+                    if parts.len() >= 5
+                        && let (Ok(track_num), Ok(end_sector)) = (
                             parts[1].trim_end_matches(':').parse::<u8>(),
                             parts[4].parse::<u64>(),
-                        ) {
-                            tracks.push(TrackInfo {
-                                track_number: track_num,
-                                start_sector: current_sector,
-                                end_sector,
-                                duration_seconds: (end_sector - current_sector) as f64
-                                    / CD_DA_SECTORS_PER_SECOND as f64,
-                                is_audio: true,
-                            });
-                            current_sector = end_sector + 1;
-                        }
+                        )
+                    {
+                        tracks.push(TrackInfo {
+                            track_number: track_num,
+                            start_sector: current_sector,
+                            end_sector,
+                            duration_seconds: (end_sector - current_sector) as f64
+                                / CD_DA_SECTORS_PER_SECOND as f64,
+                            is_audio: true,
+                        });
+                        current_sector = end_sector + 1;
                     }
                 }
             }
