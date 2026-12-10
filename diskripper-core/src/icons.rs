@@ -22,8 +22,7 @@ impl IconManager {
     ///
     /// Creates icons in all sizes and formats for the current platform.
     pub fn generate_icons(output_dir: &Path) -> Result<(), DiskRipperError> {
-        std::fs::create_dir_all(output_dir)
-            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        std::fs::create_dir_all(output_dir).map_err(|e| DiskRipperError::Io(e.to_string()))?;
 
         info!("Generating application icons...");
 
@@ -55,11 +54,9 @@ impl IconManager {
     /// - White disc shape in center
     /// - Transparent background option
     fn generate_png_icon(path: &Path, size: u32) -> Result<(), DiskRipperError> {
-        use std::io::Write;
-
         // Create a simple BMP-like structure and convert to PNG
         // For now, we'll create a minimal valid PNG
-        
+
         let width = size;
         let height = size;
         let mut png_data = Vec::new();
@@ -79,8 +76,7 @@ impl IconManager {
         // IEND chunk
         Self::write_png_chunk(&mut png_data, b"IEND", &[]);
 
-        std::fs::write(path, png_data)
-            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        std::fs::write(path, png_data).map_err(|e| DiskRipperError::Io(e.to_string()))?;
 
         Ok(())
     }
@@ -133,11 +129,15 @@ impl IconManager {
         data
     }
 
-    /// Simple zlib compression placeholder
+    /// Compress data as a zlib stream (PNG IDAT payload) via flate2.
     fn compress_data(data: &[u8]) -> Vec<u8> {
-        // In production, use flate2 or similar
-        // For now, return uncompressed data
-        data.to_vec()
+        use std::io::Write as _;
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        if encoder.write_all(data).is_err() {
+            return data.to_vec();
+        }
+        encoder.finish().unwrap_or_else(|_| data.to_vec())
     }
 
     /// Write a PNG chunk with CRC
@@ -155,101 +155,85 @@ impl IconManager {
         data.extend_from_slice(&crc_value.to_be_bytes());
     }
 
-    /// Generate Windows ICO file
+    /// Generate Windows ICO file (PNG-compressed entries, Vista+ style).
     #[cfg(target_os = "windows")]
     fn generate_ico(output_dir: &Path) -> Result<(), DiskRipperError> {
-        use std::io::Write;
-
         let ico_path = output_dir.join("icon.ico");
-        let mut ico_data = Vec::new();
+        let sizes = [16u32, 32, 48, 128, 256];
 
-        // ICO header
+        let mut pngs: Vec<Vec<u8>> = Vec::new();
+        for &size in &sizes {
+            pngs.push(Self::create_png_bytes(size, size)?);
+        }
+
+        let mut ico_data = Vec::new();
+        // ICONDIR header
         ico_data.extend_from_slice(&0u16.to_le_bytes()); // Reserved
         ico_data.extend_from_slice(&1u16.to_le_bytes()); // Type: ICO
-        ico_data.extend_from_slice(&6u16.to_le_bytes()); // Number of images
+        ico_data.extend_from_slice(&(sizes.len() as u16).to_le_bytes());
 
-        // Image directory entries
-        let sizes = [16u32, 32, 48, 128, 256];
-        let mut image_data = Vec::new();
-
-        for &size in &sizes {
-            // Directory entry
-            ico_data.push(size as u8); // Width
-            ico_data.push(size as u8); // Height
+        // ICONDIRENTRY records: width, height, palette, reserved, planes,
+        // bit count, bytesInRes, imageOffset.
+        let mut offset = (6 + 16 * sizes.len()) as u32;
+        for (size, png) in sizes.iter().zip(pngs.iter()) {
+            ico_data.push(*size as u8); // Width (0 means 256)
+            ico_data.push(*size as u8); // Height
             ico_data.push(0); // Color palette
             ico_data.push(0); // Reserved
             ico_data.extend_from_slice(&1u16.to_le_bytes()); // Color planes
             ico_data.extend_from_slice(&32u16.to_le_bytes()); // Bits per pixel
-            let data_offset = 6 + 16 * 6 + image_data.len() as u32;
-            ico_data.extend_from_slice(&data_offset.to_le_bytes()); // Offset
-            ico_data.extend_from_slice(&0u32.to_le_bytes()); // Size (placeholder)
-
-            // Generate PNG data for this size
-            let png = Self::create_png_bytes(size, size)?;
-            let entry_offset = 6 + 16 * (sizes.iter().position(|&s| s == size).unwrap() + 1);
-            let png_len = png.len() as u32;
-            ico_data[entry_offset - 4..entry_offset].copy_from_slice(&png_len.to_le_bytes());
-            image_data.extend_from_slice(&png);
+            ico_data.extend_from_slice(&(png.len() as u32).to_le_bytes()); // Bytes in resource
+            ico_data.extend_from_slice(&offset.to_le_bytes()); // Image offset
+            offset += png.len() as u32;
         }
 
-        ico_data.extend_from_slice(&image_data);
+        for png in &pngs {
+            ico_data.extend_from_slice(png);
+        }
 
-        std::fs::write(&ico_path, ico_data)
-            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        std::fs::write(&ico_path, ico_data).map_err(|e| DiskRipperError::Io(e.to_string()))?;
 
         info!("Generated Windows ICO: {}", ico_path.display());
         Ok(())
     }
 
-    /// Generate macOS ICNS file
+    /// Generate macOS ICNS file (PNG-based entries only).
     #[cfg(target_os = "macos")]
     fn generate_icns(output_dir: &Path) -> Result<(), DiskRipperError> {
         let icns_path = output_dir.join("icon.icns");
-        let mut icns_data = Vec::new();
 
-        // ICNS header
-        icns_data.extend_from_slice(b"icns"); // Magic
-        icns_data.extend_from_slice(&0u32.to_be_bytes()); // File length (placeholder)
-
-        let icns_magic_offset = 4;
-        let mut total_length = 8; // Header size
-
-        // Icon types and their sizes
-        let icon_types = [
-            (0x49434E23, 16),   // ICN# - 16x16
-            (0x69637334, 16),   // ics4 - 16x16
-            (0x69637338, 32),   // ics8 - 32x32
-            (0x69636C34, 128),  // icl4 - 128x128
-            (0x69636C38, 128),  // icl8 - 128x128
-            (0x69683332, 256),  // ih32 - 256x256
-            (0x696C3332, 512),  // il32 - 512x512
-            (0x69743332, 1024), // it32 - 1024x1024
+        // (OSType, pixel size); all of these carry PNG data.
+        let icon_types: [(u32, u32); 4] = [
+            (0x69633037, 128),  // ic07
+            (0x69633038, 256),  // ic08
+            (0x69633039, 512),  // ic09
+            (0x69633130, 1024), // ic10
         ];
 
+        let mut icns_data = Vec::new();
+        icns_data.extend_from_slice(b"icns");
+        icns_data.extend_from_slice(&0u32.to_be_bytes()); // total length, patched below
+
+        let mut total_length = 8u32; // header size
         for (icon_type, size) in &icon_types {
             let png_data = Self::create_png_bytes(*size, *size)?;
             let chunk_length = png_data.len() as u32 + 8;
-
             icns_data.extend_from_slice(&icon_type.to_be_bytes());
             icns_data.extend_from_slice(&chunk_length.to_be_bytes());
             icns_data.extend_from_slice(&png_data);
-
             total_length += chunk_length;
         }
 
-        // Update file length
-        icns_data[icns_magic_offset..icns_magic_offset + 4]
-            .copy_from_slice(&total_length.to_be_bytes());
+        icns_data[4..8].copy_from_slice(&total_length.to_be_bytes());
 
-        std::fs::write(&icns_path, icns_data)
-            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        std::fs::write(&icns_path, icns_data).map_err(|e| DiskRipperError::Io(e.to_string()))?;
 
         info!("Generated macOS ICNS: {}", icns_path.display());
         Ok(())
     }
 
     /// Create PNG bytes for a given size
-    fn create_png_bytes(width: u32, height: u32) -> Result<Vec<u8>, DiskRipperError> {
+    pub fn create_png_bytes(width: u32, height: u32) -> Result<Vec<u8>, DiskRipperError> {
         let mut png_data = Vec::new();
 
         // PNG signature
@@ -275,40 +259,48 @@ impl IconManager {
 ///
 /// Creates simple placeholder icons when the full icon generator is not available.
 pub fn generate_placeholder_icons(output_dir: &Path) -> Result<(), DiskRipperError> {
-    std::fs::create_dir_all(output_dir)
-        .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+    std::fs::create_dir_all(output_dir).map_err(|e| DiskRipperError::Io(e.to_string()))?;
 
-    // Create a minimal valid PNG (1x1 pixel, blue)
-    let png_data: Vec<u8> = vec![
-        137, 80, 78, 71, 13, 10, 26, 10, // PNG signature
-        0, 0, 0, 13, // IHDR length
-        73, 72, 68, 82, // IHDR
-        0, 0, 0, 1, // Width: 1
-        0, 0, 0, 1, // Height: 1
-        8, // Bit depth: 8
-        2, // Color type: RGB
-        0, 0, 0, // Compression, filter, interlace
-        0x3A, 0x24, 0x91, 0x27, // CRC32
-        0, 0, 0, 11, // IDAT length
-        73, 68, 65, 84, // IDAT
-        0x78, 0x9C, 0x62, 0x64, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, // Compressed data
-        0x1D, 0xB4, 0x63, 0x07, // CRC32
-        0, 0, 0, 0, // IEND length
-        73, 69, 78, 68, // IEND
-        0xAE, 0x42, 0x60, 0x82, // CRC32
-    ];
-
-    // Write icons in all required sizes
-    for &size in &[32, 128, 256] {
+    for &size in &[32u32, 128, 256, 512] {
+        let png_data = IconManager::create_png_bytes(size, size)?;
         let path = output_dir.join(format!("icon_{}x{}.png", size, size));
-        std::fs::write(&path, &png_data)
-            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        std::fs::write(&path, png_data).map_err(|e| DiskRipperError::Io(e.to_string()))?;
     }
 
-    // Write main icon
-    std::fs::write(output_dir.join("icon.png"), &png_data)
+    let main_icon = IconManager::create_png_bytes(512, 512)?;
+    std::fs::write(output_dir.join("icon.png"), main_icon)
         .map_err(|e| DiskRipperError::Io(e.to_string()))?;
 
     info!("Generated placeholder icons in {}", output_dir.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read as _;
+
+    #[test]
+    fn generated_png_has_valid_zlib_idat() {
+        let png = IconManager::create_png_bytes(4, 4).unwrap();
+        assert_eq!(&png[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+        // Find the IDAT chunk and inflate it.
+        let mut pos = 8usize;
+        let mut inflated = Vec::new();
+        while pos + 8 <= png.len() {
+            let len =
+                u32::from_be_bytes([png[pos], png[pos + 1], png[pos + 2], png[pos + 3]]) as usize;
+            let kind = &png[pos + 4..pos + 8];
+            if kind == b"IDAT" {
+                let mut dec = flate2::read::ZlibDecoder::new(&png[pos + 8..pos + 8 + len]);
+                dec.read_to_end(&mut inflated).unwrap();
+            }
+            pos += 8 + len + 4;
+            if kind == b"IEND" {
+                break;
+            }
+        }
+        // 4 rows of (filter byte + 4 RGB pixels).
+        assert_eq!(inflated.len(), 4 * (1 + 4 * 3));
+    }
 }

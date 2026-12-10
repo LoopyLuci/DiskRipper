@@ -38,6 +38,11 @@ impl VideoFingerprinter {
         })
     }
 
+    /// Directory this fingerprinter's model/database files live in.
+    pub fn model_dir(&self) -> &Path {
+        &self.model_dir
+    }
+
     /// Generate fingerprint from video file
     pub fn generate(&self, video_path: &Path) -> Result<VideoFingerprint, DiskRipperError> {
         info!("Generating video fingerprint for {:?}", video_path);

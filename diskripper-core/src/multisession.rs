@@ -9,9 +9,7 @@
 //! - Multisession reading
 //! - Mixed-mode CD support
 
-use std::collections::HashMap;
-
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::error::DiskRipperError;
 
@@ -71,25 +69,123 @@ pub struct CdToc {
     pub lead_out_lba: u32,
 }
 
+fn track_type_from_control(control: u8) -> TrackType {
+    // TOC control bit 2 (0x04): 0 = audio, 1 = data.
+    if (control & 0x04) != 0 {
+        TrackType::Data
+    } else {
+        TrackType::Audio
+    }
+}
+
 /// Multisession CD reader
 pub struct MultisessionReader;
 
 impl MultisessionReader {
-    /// Read TOC from CD using SCSI READ TOC command
+    /// Read TOC from CD using the platform TOC reader.
     ///
-    /// Returns all sessions and their tracks.
+    /// The platform readers return a flat track list (the normal TOC has
+    /// no per-session track grouping in the data returned here), so the
+    /// result is modelled as a single session. Use `parse_toc` for raw
+    /// READ TOC buffers.
     pub fn read_toc(drive_path: &str) -> Result<CdToc, DiskRipperError> {
-        // Placeholder: In production, this would:
-        // 1. Send SCSI READ TOC/PMA/ATIP command (0x43)
-        // 2. Parse the returned TOC data
-        // 3. Build session and track information
+        // (track_number, control byte, start_lba), plus lead-out if known.
+        #[cfg(target_os = "windows")]
+        let (entries, lead_out_lba): (Vec<(u8, u8, u32)>, Option<u32>) = {
+            use crate::filesystem::native_win::NativeDriveHandle;
+            let handle = NativeDriveHandle::open(drive_path)
+                .map_err(|e| DiskRipperError::ReadError(e.to_string()))?;
+            let toc = handle
+                .get_toc()
+                .map_err(|e| DiskRipperError::ReadError(e.to_string()))?;
+            (
+                toc.iter()
+                    .map(|t| (t.track_number, t.control, t.start_lba))
+                    .collect(),
+                None,
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let (entries, lead_out_lba): (Vec<(u8, u8, u32)>, Option<u32>) = {
+            let toc = crate::filesystem::linux_sg::read_toc(drive_path)
+                .map_err(|e| DiskRipperError::ReadError(e.to_string()))?;
+            (
+                toc.tracks
+                    .iter()
+                    .map(|t| (t.track_number, t.control, t.start_lba))
+                    .collect(),
+                toc.lead_out_lba,
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let (entries, lead_out_lba): (Vec<(u8, u8, u32)>, Option<u32>) = {
+            let toc = crate::filesystem::macos_iokit::get_toc(drive_path)
+                .map_err(|e| DiskRipperError::ReadError(e.to_string()))?;
+            (
+                toc.tracks
+                    .iter()
+                    .map(|t| (t.track_number, t.control, t.start_lba))
+                    .collect(),
+                None,
+            )
+        };
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        let (entries, lead_out_lba): (Vec<(u8, u8, u32)>, Option<u32>) = {
+            return Err(DiskRipperError::UnsupportedDisc(
+                "TOC reading unsupported on this platform".to_string(),
+            ));
+        };
 
-        warn!("Multisession TOC reading not yet implemented for {}", drive_path);
+        if entries.is_empty() {
+            return Err(DiskRipperError::ReadError(format!(
+                "no tracks in TOC read from {}",
+                drive_path
+            )));
+        }
+
+        let mut tracks: Vec<TrackInfo> = Vec::new();
+        for (i, &(track_number, control, start_lba)) in entries.iter().enumerate() {
+            let end_lba = if i + 1 < entries.len() {
+                entries[i + 1].2
+            } else {
+                lead_out_lba.unwrap_or(start_lba)
+            };
+            tracks.push(TrackInfo {
+                track_number,
+                start_lba,
+                end_lba,
+                sector_count: end_lba.saturating_sub(start_lba) as u64,
+                track_type: track_type_from_control(control),
+                pre_emphasis: (control & 0x01) != 0,
+                copy_permitted: (control & 0x02) != 0,
+                channels: 2,
+                isrc: None,
+                title: None,
+            });
+        }
+
+        let session_start = tracks.first().map(|t| t.start_lba).unwrap_or(0);
+        let session_end = lead_out_lba
+            .unwrap_or_else(|| tracks.last().map(|t| t.end_lba).unwrap_or(session_start));
+        let total_tracks = tracks.len() as u8;
+
+        info!(
+            drive = drive_path,
+            tracks = total_tracks,
+            "Read multisession TOC (modelled as one session)"
+        );
+
         Ok(CdToc {
-            sessions: Vec::new(),
-            total_sessions: 0,
-            total_tracks: 0,
-            lead_out_lba: 0,
+            sessions: vec![SessionInfo {
+                session_number: 1,
+                start_lba: session_start,
+                end_lba: session_end,
+                track_count: total_tracks,
+                tracks,
+            }],
+            total_sessions: 1,
+            total_tracks,
+            lead_out_lba: session_end,
         })
     }
 
@@ -128,27 +224,51 @@ impl MultisessionReader {
         toc.sessions
             .iter()
             .flat_map(|s| s.tracks.iter())
-            .filter(|t| matches!(t.track_type, TrackType::Data | TrackType::Mode1 | TrackType::Mode2))
+            .filter(|t| {
+                matches!(
+                    t.track_type,
+                    TrackType::Data | TrackType::Mode1 | TrackType::Mode2
+                )
+            })
             .collect()
     }
 
-    /// Read a specific session from disc
+    /// Read a specific session from disc (2048-byte data sectors).
     ///
-    /// Each session may have a different filesystem (ISO 9660, HFS, etc.)
+    /// Each session may have a different filesystem (ISO 9660, HFS, etc.);
+    /// this returns the session's raw bytes for the caller to interpret.
     pub fn read_session(drive_path: &str, session: u8) -> Result<Vec<u8>, DiskRipperError> {
         let toc = Self::read_toc(drive_path)?;
 
-        let session_info = toc.sessions
+        let session_info = toc
+            .sessions
             .iter()
             .find(|s| s.session_number == session)
-            .ok_or_else(|| DiskRipperError::InvalidPath(format!("Session {} not found", session)))?;
+            .ok_or_else(|| {
+                DiskRipperError::InvalidPath(format!("Session {} not found", session))
+            })?;
 
-        // Read all sectors in the session
-        let sector_count = session_info.end_lba - session_info.start_lba;
+        let end_lba = if session_info.end_lba > session_info.start_lba {
+            session_info.end_lba
+        } else {
+            toc.lead_out_lba
+        };
+        let sector_count = end_lba.saturating_sub(session_info.start_lba);
+
         let mut data = Vec::with_capacity(sector_count as usize * 2048);
-
-        // Placeholder: In production, this would read sectors from the drive
-        warn!("Session reading not yet implemented");
+        let mut done: u32 = 0;
+        while done < sector_count {
+            let chunk = (sector_count - done).min(1024);
+            let buf = crate::filesystem::reader::read_raw_sectors(
+                drive_path,
+                (session_info.start_lba + done) as u64,
+                chunk,
+                2048,
+            )
+            .map_err(|e| DiskRipperError::ReadError(format!("session {} read: {}", session, e)))?;
+            data.extend_from_slice(&buf);
+            done += chunk;
+        }
 
         Ok(data)
     }
@@ -167,97 +287,87 @@ impl MultisessionReader {
     ///   - 4 bytes: Track start address (MSF or LBA)
     pub fn parse_toc(raw_data: &[u8]) -> Result<CdToc, DiskRipperError> {
         if raw_data.len() < 4 {
-            return Err(DiskRipperError::InvalidPath("TOC data too short".to_string()));
+            return Err(DiskRipperError::InvalidPath(
+                "TOC data too short".to_string(),
+            ));
         }
 
         let toc_len = u16::from_be_bytes([raw_data[0], raw_data[1]]) as usize;
         let first_session = raw_data[2];
         let last_session = raw_data[3];
 
-        let mut sessions: Vec<SessionInfo> = Vec::new();
-        let mut current_session = first_session;
-        let mut track_number = 1u8;
-
-        // Parse track descriptors
-        let mut offset = 4;
+        // (track_number, control, start_lba); lead-out (0xAA) handled apart.
+        let mut descriptors: Vec<(u8, u8, u32)> = Vec::new();
+        let mut lead_out_lba: u32 = 0;
+        let mut offset = 4usize;
         while offset + 8 <= raw_data.len() && offset < toc_len + 2 {
-            let control_adr = raw_data[offset + 1];
+            let control = raw_data[offset + 1];
             let track = raw_data[offset + 2];
-            let track_type = if (control_adr & 0x04) != 0 {
-                TrackType::Data
-            } else {
-                TrackType::Audio
-            };
-
-            // Track start address (LBA in big-endian)
             let start_lba = u32::from_be_bytes([
                 raw_data[offset + 4],
                 raw_data[offset + 5],
                 raw_data[offset + 6],
                 raw_data[offset + 7],
             ]);
-
-            // Find or create session
-            if let Some(session) = sessions.iter_mut().find(|s| s.session_number == current_session) {
-                session.tracks.push(TrackInfo {
-                    track_number: track,
-                    start_lba,
-                    end_lba: 0, // Will be filled from next track
-                    sector_count: 0,
-                    track_type,
-                    pre_emphasis: (control_adr & 0x01) != 0,
-                    copy_permitted: (control_adr & 0x02) != 0,
-                    channels: 2,
-                    isrc: None,
-                    title: None,
-                });
-                session.track_count += 1;
+            if track == 0xAA {
+                lead_out_lba = start_lba;
             } else {
-                sessions.push(SessionInfo {
-                    session_number: current_session,
-                    start_lba,
-                    end_lba: 0,
-                    track_count: 1,
-                    tracks: vec![TrackInfo {
-                        track_number: track,
-                        start_lba,
-                        end_lba: 0,
-                        sector_count: 0,
-                        track_type,
-                        pre_emphasis: (control_adr & 0x01) != 0,
-                        copy_permitted: (control_adr & 0x02) != 0,
-                        channels: 2,
-                        isrc: None,
-                        title: None,
-                    }],
-                });
+                descriptors.push((track, control, start_lba));
             }
-
             offset += 8;
-            track_number += 1;
         }
 
-        // Calculate end LBAs
-        for session in &mut sessions {
-            for i in 0..session.tracks.len() {
-                if i + 1 < session.tracks.len() {
-                    session.tracks[i].end_lba = session.tracks[i + 1].start_lba;
-                    session.tracks[i].sector_count =
-                        (session.tracks[i].end_lba - session.tracks[i].start_lba) as u64;
-                }
-            }
-            if let Some(first_track) = session.tracks.first() {
-                session.start_lba = first_track.start_lba;
-            }
+        if descriptors.is_empty() {
+            return Err(DiskRipperError::InvalidPath(
+                "TOC contains no tracks".to_string(),
+            ));
         }
 
-        let total_tracks = sessions.iter().map(|s| s.track_count).sum();
+        let mut tracks: Vec<TrackInfo> = Vec::new();
+        for (i, &(track_number, control, start_lba)) in descriptors.iter().enumerate() {
+            let end_lba = if i + 1 < descriptors.len() {
+                descriptors[i + 1].2
+            } else {
+                lead_out_lba
+            };
+            tracks.push(TrackInfo {
+                track_number,
+                start_lba,
+                end_lba,
+                sector_count: end_lba.saturating_sub(start_lba) as u64,
+                track_type: track_type_from_control(control),
+                pre_emphasis: (control & 0x01) != 0,
+                copy_permitted: (control & 0x02) != 0,
+                channels: 2,
+                isrc: None,
+                title: None,
+            });
+        }
+
+        let session_start = tracks.first().map(|t| t.start_lba).unwrap_or(0);
+        let session_end = if lead_out_lba > session_start {
+            lead_out_lba
+        } else {
+            tracks.last().map(|t| t.end_lba).unwrap_or(session_start)
+        };
+        let total_tracks = tracks.len() as u8;
+        let total_sessions = if last_session >= first_session && first_session > 0 {
+            last_session - first_session + 1
+        } else {
+            1
+        };
 
         Ok(CdToc {
-            sessions,
-            total_sessions: last_session - first_session + 1,
+            sessions: vec![SessionInfo {
+                session_number: first_session.max(1),
+                start_lba: session_start,
+                end_lba: session_end,
+                track_count: total_tracks,
+                tracks,
+            }],
+            total_sessions,
             total_tracks,
-            lead_out_lba: 0,
+            lead_out_lba: session_end,
         })
     }
 }
@@ -278,11 +388,15 @@ impl EnhancedCdReader {
             return false;
         }
 
-        let first_session_audio = toc.sessions.first()
+        let first_session_audio = toc
+            .sessions
+            .first()
             .map(|s| s.tracks.iter().all(|t| t.track_type == TrackType::Audio))
             .unwrap_or(false);
 
-        let last_session_data = toc.sessions.last()
+        let last_session_data = toc
+            .sessions
+            .last()
             .map(|s| s.tracks.iter().all(|t| t.track_type != TrackType::Audio))
             .unwrap_or(false);
 
@@ -291,16 +405,16 @@ impl EnhancedCdReader {
 
     /// Get the data session from an enhanced CD
     pub fn get_data_session(toc: &CdToc) -> Option<&SessionInfo> {
-        toc.sessions.iter().find(|s| {
-            s.tracks.iter().all(|t| t.track_type != TrackType::Audio)
-        })
+        toc.sessions
+            .iter()
+            .find(|s| s.tracks.iter().all(|t| t.track_type != TrackType::Audio))
     }
 
     /// Get the audio session from an enhanced CD
     pub fn get_audio_session(toc: &CdToc) -> Option<&SessionInfo> {
-        toc.sessions.iter().find(|s| {
-            s.tracks.iter().any(|t| t.track_type == TrackType::Audio)
-        })
+        toc.sessions
+            .iter()
+            .find(|s| s.tracks.iter().any(|t| t.track_type == TrackType::Audio))
     }
 }
 
@@ -310,8 +424,9 @@ pub struct CdIReader;
 impl CdIReader {
     /// Detect if a CD is a CD-i disc
     pub fn is_cd_i(_toc: &CdToc) -> bool {
-        // CD-i discs have a specific structure
-        // Placeholder for now
+        // A normal TOC cannot reliably distinguish CD-i (which needs
+        // Mode2/Form1-2 sector inspection), so this reports false rather
+        // than guessing.
         false
     }
 }
@@ -438,7 +553,17 @@ mod tests {
         };
 
         assert!(EnhancedCdReader::is_enhanced_cd(&toc));
-        assert_eq!(EnhancedCdReader::get_audio_session(&toc).unwrap().session_number, 1);
-        assert_eq!(EnhancedCdReader::get_data_session(&toc).unwrap().session_number, 2);
+        assert_eq!(
+            EnhancedCdReader::get_audio_session(&toc)
+                .unwrap()
+                .session_number,
+            1
+        );
+        assert_eq!(
+            EnhancedCdReader::get_data_session(&toc)
+                .unwrap()
+                .session_number,
+            2
+        );
     }
 }

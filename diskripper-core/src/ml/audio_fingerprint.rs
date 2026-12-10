@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::error::DiskRipperError;
 
@@ -56,15 +56,29 @@ pub struct KnownFingerprint {
     pub year: Option<u32>,
     /// Number of times this fingerprint has been confirmed
     pub confirmations: u32,
+    /// Duration of the fingerprinted audio in seconds (0 for entries
+    /// saved before this field existed).
+    #[serde(default)]
+    pub duration: f32,
 }
 
 impl AudioFingerprinter {
+    /// Convenience constructor that falls back to an empty database when
+    /// the on-disk one cannot be loaded (used by benchmarks/tools).
+    pub fn new_with_model_dir(model_dir: &Path) -> Self {
+        Self::new(model_dir).unwrap_or_else(|_| Self {
+            model_dir: model_dir.to_path_buf(),
+            fingerprint_db: HashMap::new(),
+        })
+    }
+
     pub fn new(model_dir: &Path) -> Result<Self, DiskRipperError> {
         let db_path = model_dir.join("audio_fingerprints.json");
 
         let fingerprint_db = if db_path.exists() {
-            let json = std::fs::read_to_string(&db_path)
-                .map_err(|e| DiskRipperError::Io(format!("Failed to read fingerprint db: {}", e)))?;
+            let json = std::fs::read_to_string(&db_path).map_err(|e| {
+                DiskRipperError::Io(format!("Failed to read fingerprint db: {}", e))
+            })?;
             serde_json::from_str(&json).unwrap_or_default()
         } else {
             HashMap::new()
@@ -82,7 +96,11 @@ impl AudioFingerprinter {
     /// 1. Apply FFT to get spectrogram
     /// 2. Find spectral peaks (local maxima)
     /// 3. Create combinatorial hash from peak pairs
-    pub fn generate(&self, audio_data: &[i16], sample_rate: u32) -> Result<AudioFingerprint, DiskRipperError> {
+    pub fn generate(
+        &self,
+        audio_data: &[i16],
+        sample_rate: u32,
+    ) -> Result<AudioFingerprint, DiskRipperError> {
         // Step 1: Compute spectrogram using FFT
         let spectrogram = self.compute_spectrogram(audio_data, sample_rate);
 
@@ -144,6 +162,7 @@ impl AudioFingerprinter {
             genre: None,
             year: None,
             confirmations: 1,
+            duration: fingerprint.duration,
         };
 
         self.fingerprint_db.insert(id, known);
@@ -165,15 +184,16 @@ impl AudioFingerprinter {
     /// Save fingerprint database to disk
     fn save_database(&self) -> Result<(), DiskRipperError> {
         let db_path = self.model_dir.join("audio_fingerprints.json");
-        let json = serde_json::to_string_pretty(&self.fingerprint_db)
-            .map_err(|e| DiskRipperError::Io(format!("Failed to serialize fingerprint db: {}", e)))?;
+        let json = serde_json::to_string_pretty(&self.fingerprint_db).map_err(|e| {
+            DiskRipperError::Io(format!("Failed to serialize fingerprint db: {}", e))
+        })?;
         std::fs::write(&db_path, json)
             .map_err(|e| DiskRipperError::Io(format!("Failed to write fingerprint db: {}", e)))?;
         Ok(())
     }
 
     /// Compute spectrogram using FFT
-    fn compute_spectrogram(&self, audio_data: &[i16], sample_rate: u32) -> Vec<Vec<f64>> {
+    fn compute_spectrogram(&self, audio_data: &[i16], _sample_rate: u32) -> Vec<Vec<f64>> {
         let window_size = 2048;
         let hop_size = 512;
         let num_windows = (audio_data.len() - window_size) / hop_size;
@@ -185,10 +205,16 @@ impl AudioFingerprinter {
             let window = &audio_data[start..start + window_size];
 
             // Apply Hann window
-            let windowed: Vec<f64> = window.iter().enumerate().map(|(j, &sample)| {
-                let hann = 0.5 * (1.0 - (2.0 * std::f64::consts::PI * j as f64 / window_size as f64).cos());
-                sample as f64 * hann
-            }).collect();
+            let windowed: Vec<f64> = window
+                .iter()
+                .enumerate()
+                .map(|(j, &sample)| {
+                    let hann = 0.5
+                        * (1.0
+                            - (2.0 * std::f64::consts::PI * j as f64 / window_size as f64).cos());
+                    sample as f64 * hann
+                })
+                .collect();
 
             // Compute FFT magnitude
             let spectrum = self.fft_magnitude(&windowed);
@@ -198,26 +224,9 @@ impl AudioFingerprinter {
         spectrogram
     }
 
-    /// Compute FFT magnitude spectrum
+    /// Compute FFT magnitude spectrum using the shared O(n log n) FFT.
     fn fft_magnitude(&self, signal: &[f64]) -> Vec<f64> {
-        let n = signal.len();
-        let mut magnitudes = vec![0.0; n / 2];
-
-        // Simple DFT for now — in production use FFTW or rustfft
-        for k in 0..n / 2 {
-            let mut real = 0.0;
-            let mut imag = 0.0;
-
-            for (t, &sample) in signal.iter().enumerate() {
-                let angle = -2.0 * std::f64::consts::PI * k as f64 * t as f64 / n as f64;
-                real += sample * angle.cos();
-                imag += sample * angle.sin();
-            }
-
-            magnitudes[k] = (real * real + imag * imag).sqrt();
-        }
-
-        magnitudes
+        crate::fft::fft_magnitudes(signal)
     }
 
     /// Find spectral peaks (local maxima in time-frequency space)
@@ -252,8 +261,8 @@ impl AudioFingerprinter {
 
     /// Generate hash from peaks using combinatorial hashing
     fn hash_peaks(&self, peaks: &[(u32, u32)]) -> u64 {
-        use std::hash::{Hash, Hasher};
         use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
 
         let mut hasher = DefaultHasher::new();
 
@@ -286,9 +295,15 @@ impl AudioFingerprinter {
 
         let jaccard = intersection.len() as f64 / union.len() as f64;
 
-        // Also compare duration similarity
-        let duration_sim = 1.0 - ((fp1.duration as f64 - fp2.peaks.len() as f64 * 0.01).abs()
-            / fp1.duration.max(1.0) as f64);
+        // Also compare duration similarity (entries saved before the
+        // duration field existed have 0 and simply score neutrally here
+        // when the candidate has a real duration).
+        let duration_sim = if fp2.duration > 0.0 {
+            (1.0 - (fp1.duration as f64 - fp2.duration as f64).abs() / fp1.duration.max(1.0) as f64)
+                .clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
 
         // Weighted combination
         jaccard * 0.7 + duration_sim * 0.3
@@ -351,6 +366,7 @@ mod tests {
             genre: None,
             year: None,
             confirmations: 1,
+            duration: fingerprint.duration,
         };
 
         fingerprinter.fingerprint_db.insert(hash, known);

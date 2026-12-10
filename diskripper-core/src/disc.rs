@@ -179,13 +179,13 @@ impl PlatformDiscAnalyzer {
         // Try to seek to Blu-ray capacity to see if data is there
         use std::io::{Read, Seek, SeekFrom};
         let mut file = std::io::BufReader::with_capacity(2048 * 100, file);
-        
+
         // Try reading at BD-ROM offsets to detect disc type
         // BD-ROM: ~25GB, DVD: ~4.7GB, CD: ~700MB
         let test_offsets: [(u64, DiscType); 3] = [
-            (25_000_000_000 - 2048, DiscType::BdRom),  // Near end of BD-ROM
+            (25_000_000_000 - 2048, DiscType::BdRom), // Near end of BD-ROM
             (8_500_000_000 - 2048, DiscType::DvdPlusRDL), // Near end of DVD DL
-            (4_700_000_000 - 2048, DiscType::DvdRom),  // Near end of DVD
+            (4_700_000_000 - 2048, DiscType::DvdRom), // Near end of DVD
         ];
 
         for (offset, disc_type) in test_offsets {
@@ -206,8 +206,9 @@ impl PlatformDiscAnalyzer {
         }
     }
 
+    // Pure string mapping - intentionally not cfg-gated so it is testable
+    // on every platform.
     #[allow(dead_code)]
-    #[cfg(target_os = "windows")]
     fn parse_windows_media_type(json: &str) -> DiscType {
         // Windows MediaType values - check more specific patterns first
         if json.contains("CD-ROM") {
@@ -244,7 +245,7 @@ impl PlatformDiscAnalyzer {
         let path = Path::new(drive_path);
         if let Some(name) = path.file_name() {
             let name = name.to_string_lossy();
-            
+
             // Check if it's an optical drive
             if name.starts_with("sr") {
                 // Try to read disc type from /proc/sys/dev/cdrom/info
@@ -282,9 +283,7 @@ impl PlatformDiscAnalyzer {
         use std::process::Command;
 
         // Use diskutil to get disc info
-        let output = Command::new("diskutil")
-            .args(["info", drive_path])
-            .output();
+        let output = Command::new("diskutil").args(["info", drive_path]).output();
 
         match output {
             Ok(out) if out.status.success() => {
@@ -333,16 +332,24 @@ impl DiscAnalyzer for PlatformDiscAnalyzer {
         let disc_type = DiscType::Unknown;
 
         let capacity = disc_type.capacity_bytes();
+        let actual_size = crate::filesystem::reader::get_disc_size(drive_path)
+            .ok()
+            .filter(|s| *s > 0);
+        let total_size = actual_size.unwrap_or(capacity);
+
+        let (label, file_system, probe_used) = Self::probe_volume(drive_path);
+        let used_size = probe_used.min(total_size);
+        let tracks = Self::probe_track_count(drive_path);
 
         Ok(DiscInfo {
             disc_type,
-            label: None,
-            total_size: capacity,
-            used_size: 0,
-            free_size: capacity,
-            file_system: FileSystem::Unknown,
+            label,
+            total_size,
+            used_size,
+            free_size: total_size.saturating_sub(used_size),
+            file_system,
             sessions: 1,
-            tracks: 1,
+            tracks,
             manufacturer: None,
             write_speed: None,
             inserted_at: Utc::now(),
@@ -350,7 +357,76 @@ impl DiscAnalyzer for PlatformDiscAnalyzer {
     }
 
     fn get_disc_size(&self, drive_path: &str) -> Option<u64> {
-        crate::filesystem::reader::get_disc_size(drive_path).ok()
+        crate::filesystem::reader::get_disc_size(drive_path)
+            .ok()
+            .filter(|s| *s > 0)
+    }
+}
+
+impl PlatformDiscAnalyzer {
+    /// Probe sector 16 (ISO 9660 PVD) / sector 17 (Joliet SVD) through the
+    /// raw-sector reader. Returns (volume label, filesystem, used bytes).
+    /// Best effort: any read failure yields (None, Unknown, 0).
+    fn probe_volume(drive_path: &str) -> (Option<String>, FileSystem, u64) {
+        // Sectors 16 and 17 at 2048 bytes each.
+        let data = match crate::filesystem::reader::read_raw_sectors(drive_path, 16, 2, 2048) {
+            Ok(d) => d,
+            Err(_) => return (None, FileSystem::Unknown, 0),
+        };
+        if data.len() < 2048 {
+            return (None, FileSystem::Unknown, 0);
+        }
+        let sig = &data[1..6];
+        if sig == b"CD001" {
+            // Volume identifier: 32 bytes at offset 40 in the PVD.
+            let raw_label = &data[40..72.min(data.len())];
+            let label_text = String::from_utf8_lossy(raw_label).trim().to_string();
+            let label = if label_text.is_empty() {
+                None
+            } else {
+                Some(label_text)
+            };
+            // Volume space size (both-endian u32, little-endian half at 80).
+            let volume_sectors = if data.len() >= 88 {
+                u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as u64
+            } else {
+                0
+            };
+            let used = volume_sectors * 2048;
+            // Joliet supplementary descriptor at sector 17.
+            let is_joliet = data.len() > 2048 + 0x5B
+                && &data[2048 + 1..2048 + 6] == b"CD001"
+                && data[2048 + 0x58..2048 + 0x5A] == [0x25, 0x2F];
+            let fs = if is_joliet {
+                FileSystem::Joliet
+            } else {
+                FileSystem::Iso9660
+            };
+            (label, fs, used)
+        } else if sig == b"NSR02" || sig == b"NSR03" {
+            (None, FileSystem::Udf, 0)
+        } else {
+            (None, FileSystem::Unknown, 0)
+        }
+    }
+
+    /// Best-effort track count. Linux can read the TOC via SG_IO; other
+    /// platforms fall back to 1 when the probe is unavailable.
+    fn probe_track_count(drive_path: &str) -> u32 {
+        #[cfg(target_os = "linux")]
+        {
+            if crate::filesystem::reader::is_raw_device_path(drive_path)
+                && let Ok(toc) = crate::filesystem::linux_sg::read_toc(drive_path)
+                && !toc.tracks.is_empty()
+            {
+                return toc.tracks.len() as u32;
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = drive_path;
+        }
+        1
     }
 }
 

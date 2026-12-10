@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
+use super::{FilesystemReader, FilesystemType, VolumeInfo};
 use crate::error::DiskRipperError;
 use crate::types::FileEntry;
-use super::{FilesystemReader, FilesystemType, VolumeInfo};
 
 /// ISO 9660 directory record
 #[derive(Debug, Clone)]
@@ -90,13 +90,11 @@ impl Iso9660Reader {
 
     fn detect_joliet(data: &[u8]) -> bool {
         let svd_offset = 0x8800;
-        if data.len() > svd_offset + 91 {
-            if &data[svd_offset + 1..svd_offset + 6] == b"CD001" {
-                let esc = &data[svd_offset + 88..svd_offset + 91];
-                return esc == [0x25, 0x2F, 0x40]
-                    || esc == [0x25, 0x2F, 0x43]
-                    || esc == [0x25, 0x2F, 0x45];
-            }
+        if data.len() > svd_offset + 91 && &data[svd_offset + 1..svd_offset + 6] == b"CD001" {
+            let esc = &data[svd_offset + 88..svd_offset + 91];
+            return esc == [0x25, 0x2F, 0x40]
+                || esc == [0x25, 0x2F, 0x43]
+                || esc == [0x25, 0x2F, 0x45];
         }
         false
     }
@@ -145,7 +143,7 @@ impl Iso9660Reader {
     /// Read ISO 9660 name, with optional Joliet UCS-2 decoding
     fn read_iso_name(&self, offset: usize, len: usize) -> String {
         let bytes = &self.data[offset..offset + len];
-        
+
         if self.joliet {
             // Joliet uses UCS-2 (big-endian UTF-16)
             self.decode_ucs2_be(bytes)
@@ -265,7 +263,13 @@ impl Iso9660Reader {
 
         let name = if name_len > 0 {
             let name_bytes = &data[33..33 + name_len];
-            if self.joliet {
+            // "." and ".." directory records: single-byte names 0x00/0x01
+            // in plain ISO9660, UCS-2BE 00 2E (repeated) in Joliet.
+            if name_bytes == [0x00] || name_bytes == [0x00, 0x2E] {
+                ".".to_string()
+            } else if name_bytes == [0x01] || name_bytes == [0x00, 0x2E, 0x00, 0x2E] {
+                "..".to_string()
+            } else if self.joliet {
                 self.decode_ucs2_be(name_bytes)
                     .trim_end_matches('\0')
                     .trim_end_matches(";1")
@@ -423,7 +427,7 @@ impl FilesystemReader for Iso9660Reader {
 
         let mut entries = Vec::new();
         for record in records {
-            if record.name == "." || record.name == "\0" || record.name.is_empty() {
+            if record.name == "." || record.name == ".." || record.name.is_empty() {
                 continue;
             }
             entries.push(FileEntry {
@@ -510,7 +514,10 @@ impl Iso9660Reader {
             }
         }
 
-        Err(DiskRipperError::InvalidPath(format!("File not found: {}", path)))
+        Err(DiskRipperError::InvalidPath(format!(
+            "File not found: {}",
+            path
+        )))
     }
 
     fn list_files_recursive(
@@ -529,7 +536,7 @@ impl Iso9660Reader {
         let mut current_path = String::new();
 
         for record in &records {
-            if record.name == "." || record.name == "\0" || record.name.is_empty() {
+            if record.name == "." || record.name == ".." || record.name.is_empty() {
                 continue;
             }
 
@@ -547,10 +554,9 @@ impl Iso9660Reader {
                 });
             } else {
                 // Save previous record if it had multiple extents
-                if let Some(_) = current_name.take() {
-                    if current_extents.len() > 1 {
-                        self.multi_extents.insert(current_path.clone(), current_extents.clone());
-                    }
+                if current_name.take().is_some() && current_extents.len() > 1 {
+                    self.multi_extents
+                        .insert(current_path.clone(), current_extents.clone());
                 }
                 // Start new record
                 current_name = Some(record.name.clone());
@@ -563,15 +569,14 @@ impl Iso9660Reader {
         }
 
         // Handle last record
-        if let Some(_) = current_name {
-            if current_extents.len() > 1 {
-                self.multi_extents.insert(current_path.clone(), current_extents.clone());
-            }
+        if current_name.is_some() && current_extents.len() > 1 {
+            self.multi_extents
+                .insert(current_path.clone(), current_extents.clone());
         }
 
         // Second pass: build file entries
         for record in records {
-            if record.name == "." || record.name == "\0" || record.name.is_empty() {
+            if record.name == "." || record.name == ".." || record.name.is_empty() {
                 continue;
             }
 
@@ -669,12 +674,5 @@ mod tests {
         // "A\0" in UCS-2 BE
         let bytes = [0x00, 0x41, 0x00, 0x00];
         assert_eq!(reader.decode_ucs2_be(&bytes), "A");
-    }
-
-    #[test]
-    fn test_multi_extent_detection() {
-        // This would require a real multi-extent ISO image
-        // For now, just verify the structure exists
-        assert!(true);
     }
 }

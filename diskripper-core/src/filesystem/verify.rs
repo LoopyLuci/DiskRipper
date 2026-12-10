@@ -3,8 +3,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::DiskRipperError;
-use crate::filesystem::recovery::{calculate_checksum, verify_checksum};
 use crate::filesystem::reader::read_raw_sectors;
+use crate::filesystem::recovery::{calculate_checksum, verify_checksum};
 use crate::job::JobManager;
 use crate::progress::ProgressTracker;
 use crate::types::*;
@@ -27,7 +27,7 @@ pub fn verify_file_rip(
     file_size: u32,
     sector_size: u32,
 ) -> Result<VerificationResult, DiskRipperError> {
-    let num_sectors = (file_size + sector_size - 1) / sector_size;
+    let num_sectors = file_size.div_ceil(sector_size);
     let source_data = read_raw_sectors(source_drive, file_lba as u64, num_sectors, sector_size)
         .map_err(|e| DiskRipperError::ReadError(format!("Source read failed: {}", e)))?;
 
@@ -86,7 +86,11 @@ pub fn verify_disc_image(
                 let valid = source_checksum == image_checksum;
 
                 results.push(VerificationResult {
-                    file_path: format!("Sectors {}-{}", current_sector, current_sector + to_read - 1),
+                    file_path: format!(
+                        "Sectors {}-{}",
+                        current_sector,
+                        current_sector + to_read - 1
+                    ),
                     source_checksum,
                     dest_checksum: image_checksum,
                     valid,
@@ -95,13 +99,22 @@ pub fn verify_disc_image(
             }
             Err(e) => {
                 results.push(VerificationResult {
-                    file_path: format!("Sectors {}-{}", current_sector, current_sector + to_read - 1),
+                    file_path: format!(
+                        "Sectors {}-{}",
+                        current_sector,
+                        current_sector + to_read - 1
+                    ),
                     source_checksum: String::new(),
                     dest_checksum: String::new(),
                     valid: false,
                     bytes_verified: 0,
                 });
-                tracing::warn!("Failed to verify sectors {}-{}: {}", current_sector, current_sector + to_read - 1, e);
+                tracing::warn!(
+                    "Failed to verify sectors {}-{}: {}",
+                    current_sector,
+                    current_sector + to_read - 1,
+                    e
+                );
             }
         }
 

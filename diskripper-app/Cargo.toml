@@ -5,20 +5,24 @@ edition.workspace = true
 license.workspace = true
 description = "Native GUI for DiskRipper using egui"
 
+[features]
+# Hidden harness hook used only by the desktop close-to-background test;
+# never enabled by release builds.
+test-hooks = []
+
 [dependencies]
 diskripper-core = { path = "../diskripper-core" }
+diskripper-hardware = { path = "../diskripper-hardware" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-anyhow.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 egui.workspace = true
 eframe.workspace = true
-egui_extras.workspace = true
 
 [package.metadata.bundle]
 name = "DiskRipper"

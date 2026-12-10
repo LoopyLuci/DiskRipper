@@ -66,7 +66,10 @@ impl HardwareManager {
             "Hardware detection complete"
         );
 
-        Self { system_info, thread_pool }
+        Self {
+            system_info,
+            thread_pool,
+        }
     }
 
     /// Detect system memory (cross-platform)
@@ -118,7 +121,7 @@ impl HardwareManager {
             let mut total: u64 = 0;
             let mut size = std::mem::size_of::<u64>();
             libc::sysctlbyname(
-                "hw.memsize\0".as_ptr() as *const i8,
+                c"hw.memsize".as_ptr(),
                 &mut total as *mut _ as *mut _,
                 &mut size,
                 std::ptr::null_mut(),
@@ -261,26 +264,30 @@ impl ParallelExtractor {
         let failed = AtomicU64::new(0);
 
         let results: Vec<ExtractResult> = thread_pool.install(|| {
-            files.into_par_iter()
+            files
+                .into_par_iter()
                 .map(|(entry, dest_path)| {
                     if entry.is_dir {
                         let _ = std::fs::create_dir_all(&dest_path);
                         return ExtractResult::Success(entry.path.clone());
                     }
 
-                    if let Some(parent) = dest_path.parent() {
-                        if let Err(e) = std::fs::create_dir_all(parent) {
-                            return ExtractResult::Failed(entry.path.clone(), e.to_string());
-                        }
+                    if let Some(parent) = dest_path.parent()
+                        && let Err(e) = std::fs::create_dir_all(parent)
+                    {
+                        return ExtractResult::Failed(entry.path.clone(), e.to_string());
                     }
 
-                    let result = reader.lock().unwrap().read_file(&entry, &dest_path)
+                    let result = reader
+                        .lock()
+                        .unwrap()
+                        .read_file(&entry, &dest_path)
                         .map_err(|e| {
                             DiskRipperError::Io(format!("Failed to extract {}: {}", entry.path, e))
                         });
 
                     let completed_count = completed.fetch_add(1, Ordering::Relaxed) + 1;
-                    if completed_count % 10 == 0 {
+                    if completed_count.is_multiple_of(10) {
                         progress.add_bytes(entry.size);
                     }
 
@@ -295,10 +302,21 @@ impl ParallelExtractor {
                 .collect()
         });
 
-        let success_count = results.iter().filter(|r| matches!(r, ExtractResult::Success(_))).count();
-        let fail_count = results.iter().filter(|r| matches!(r, ExtractResult::Failed(_, _))).count();
+        let success_count = results
+            .iter()
+            .filter(|r| matches!(r, ExtractResult::Success(_)))
+            .count();
+        let fail_count = results
+            .iter()
+            .filter(|r| matches!(r, ExtractResult::Failed(_, _)))
+            .count();
 
-        info!(total = total_files, success = success_count, failed = fail_count, "Parallel extraction complete");
+        info!(
+            total = total_files,
+            success = success_count,
+            failed = fail_count,
+            "Parallel extraction complete"
+        );
         Ok(results)
     }
 
@@ -308,7 +326,8 @@ impl ParallelExtractor {
         thread_pool: &rayon::ThreadPool,
     ) -> Vec<String> {
         thread_pool.install(|| {
-            chunks.into_par_iter()
+            chunks
+                .into_par_iter()
                 .map(|chunk| {
                     use sha2::{Digest, Sha256};
                     let mut hasher = Sha256::new();
@@ -328,8 +347,11 @@ pub struct MemoryAwareReader {
 
 impl MemoryAwareReader {
     pub fn new(max_memory_bytes: usize) -> Self {
-        let concurrent_reads = (max_memory_bytes / (8 * 1024 * 1024)).max(1).min(16);
-        Self { max_memory_bytes, concurrent_reads }
+        let concurrent_reads = (max_memory_bytes / (8 * 1024 * 1024)).clamp(1, 16);
+        Self {
+            max_memory_bytes,
+            concurrent_reads,
+        }
     }
 }
 
@@ -340,7 +362,9 @@ pub struct ParallelProgress {
 
 impl ParallelProgress {
     pub fn new(info: ProgressInfo) -> Self {
-        Self { inner: Arc::new(std::sync::RwLock::new(info)) }
+        Self {
+            inner: Arc::new(std::sync::RwLock::new(info)),
+        }
     }
 
     pub fn add_bytes(&self, bytes: u64) {

@@ -1,9 +1,9 @@
 //! Crash reporting and error tracking.
 
-use std::path::Path;
-use serde::{Deserialize, Serialize};
-use tracing::info;
 use crate::error::DiskRipperError;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use tracing::info;
 
 /// Crash reporter
 pub struct CrashReporter {
@@ -37,13 +37,24 @@ impl CrashReporter {
     pub fn new(crash_dir: &Path) -> Result<Self, DiskRipperError> {
         std::fs::create_dir_all(crash_dir)
             .map_err(|e| DiskRipperError::Io(format!("Failed to create crash dir: {}", e)))?;
-        Ok(Self { crash_dir: crash_dir.to_path_buf(), enabled: true })
+        Ok(Self {
+            crash_dir: crash_dir.to_path_buf(),
+            enabled: true,
+        })
     }
 
-    pub fn set_enabled(&mut self, enabled: bool) { self.enabled = enabled; }
-    pub fn is_enabled(&self) -> bool { self.enabled }
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
 
-    pub fn capture_crash(&self, error: &DiskRipperError, component: &str) -> Result<CrashReport, DiskRipperError> {
+    pub fn capture_crash(
+        &self,
+        error: &DiskRipperError,
+        component: &str,
+    ) -> Result<CrashReport, DiskRipperError> {
         if !self.enabled {
             return Err(DiskRipperError::Io("Crash reporting disabled".to_string()));
         }
@@ -77,7 +88,12 @@ impl CrashReporter {
             serde_json::from_str(&json)
                 .map_err(|e| DiskRipperError::Io(format!("Failed to parse stats: {}", e)))
         } else {
-            Ok(ErrorStats { total_crashes: 0, last_crash: None, most_common_error: None, errors_by_component: std::collections::HashMap::new() })
+            Ok(ErrorStats {
+                total_crashes: 0,
+                last_crash: None,
+                most_common_error: None,
+                errors_by_component: std::collections::HashMap::new(),
+            })
         }
     }
 
@@ -86,19 +102,17 @@ impl CrashReporter {
         for entry in std::fs::read_dir(&self.crash_dir)
             .map_err(|e| DiskRipperError::Io(format!("Failed to read dir: {}", e)))?
         {
-            if let Ok(entry) = entry {
-                if let Some(name) = entry.path().file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with("crash_") && name.ends_with(".json") {
-                        if let Ok(json) = std::fs::read_to_string(entry.path()) {
-                            if let Ok(report) = serde_json::from_str::<CrashReport>(&json) {
-                                reports.push(report);
-                            }
-                        }
-                    }
-                }
+            if let Ok(entry) = entry
+                && let Some(name) = entry.path().file_name().and_then(|n| n.to_str())
+                && name.starts_with("crash_")
+                && name.ends_with(".json")
+                && let Ok(json) = std::fs::read_to_string(entry.path())
+                && let Ok(report) = serde_json::from_str::<CrashReport>(&json)
+            {
+                reports.push(report);
             }
         }
-        reports.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        reports.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
         Ok(reports)
     }
 
@@ -106,13 +120,12 @@ impl CrashReporter {
         for entry in std::fs::read_dir(&self.crash_dir)
             .map_err(|e| DiskRipperError::Io(format!("Failed to read dir: {}", e)))?
         {
-            if let Ok(entry) = entry {
-                if let Some(name) = entry.path().file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with("crash_") {
-                        std::fs::remove_file(entry.path())
-                            .map_err(|e| DiskRipperError::Io(format!("Failed to remove: {}", e)))?;
-                    }
-                }
+            if let Ok(entry) = entry
+                && let Some(name) = entry.path().file_name().and_then(|n| n.to_str())
+                && name.starts_with("crash_")
+            {
+                std::fs::remove_file(entry.path())
+                    .map_err(|e| DiskRipperError::Io(format!("Failed to remove: {}", e)))?;
             }
         }
         Ok(())

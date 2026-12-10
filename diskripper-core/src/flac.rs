@@ -112,51 +112,64 @@ pub fn encode_to_flac(
 ) -> Result<(), DiskRipperError> {
     // First write to a temporary WAV file
     let temp_wav = output_path.with_extension("wav.tmp");
-    
+
     // Write WAV header and data
     {
-        let mut file = std::fs::File::create(&temp_wav)
-            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        
+        let mut file =
+            std::fs::File::create(&temp_wav).map_err(|e| DiskRipperError::Io(e.to_string()))?;
+
         let data_len = samples.len() * 2; // 2 bytes per sample
         let file_size = data_len + 36;
         let byte_rate = sample_rate * channels as u32 * 2;
         let block_align = channels * 2;
-        
+
         // RIFF header
-        file.write_all(b"RIFF").map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        file.write_all(&(file_size as u32).to_le_bytes()).map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        file.write_all(b"WAVE").map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        
+        file.write_all(b"RIFF")
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        file.write_all(&(file_size as u32).to_le_bytes())
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        file.write_all(b"WAVE")
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+
         // fmt chunk
-        file.write_all(b"fmt ").map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        file.write_all(&16u32.to_le_bytes()).map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        file.write_all(&1u16.to_le_bytes()).map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        file.write_all(&channels.to_le_bytes()).map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        file.write_all(&sample_rate.to_le_bytes()).map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        file.write_all(&byte_rate.to_le_bytes()).map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        file.write_all(&block_align.to_le_bytes()).map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        file.write_all(&16u16.to_le_bytes()).map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        
+        file.write_all(b"fmt ")
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        file.write_all(&16u32.to_le_bytes())
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        file.write_all(&1u16.to_le_bytes())
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        file.write_all(&channels.to_le_bytes())
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        file.write_all(&sample_rate.to_le_bytes())
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        file.write_all(&byte_rate.to_le_bytes())
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        file.write_all(&block_align.to_le_bytes())
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        file.write_all(&16u16.to_le_bytes())
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+
         // data chunk
-        file.write_all(b"data").map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        file.write_all(&(data_len as u32).to_le_bytes()).map_err(|e| DiskRipperError::Io(e.to_string()))?;
-        
+        file.write_all(b"data")
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        file.write_all(&(data_len as u32).to_le_bytes())
+            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+
         // Write samples
         for sample in samples {
-            file.write_all(&sample.to_le_bytes()).map_err(|e| DiskRipperError::Io(e.to_string()))?;
+            file.write_all(&sample.to_le_bytes())
+                .map_err(|e| DiskRipperError::Io(e.to_string()))?;
         }
     }
-    
+
     // Compress to FLAC
     if FlacEncoder::is_available() {
         FlacEncoder::compress_and_remove(&temp_wav, output_path, FlacCompression::Default)?;
     } else {
         warn!("flac not available, keeping WAV format");
-        std::fs::rename(&temp_wav, output_path)
-            .map_err(|e| DiskRipperError::Io(e.to_string()))?;
+        std::fs::rename(&temp_wav, output_path).map_err(|e| DiskRipperError::Io(e.to_string()))?;
     }
-    
+
     Ok(())
 }
 

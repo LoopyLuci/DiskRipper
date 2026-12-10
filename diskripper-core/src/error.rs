@@ -14,6 +14,8 @@ pub enum DiskRipperError {
     Io(String),
     #[error("Invalid path: {0}")]
     InvalidPath(String),
+    #[error("Invalid data: {0}")]
+    InvalidData(String),
     #[error("Job not found: {0}")]
     JobNotFound(String),
     #[error("Job already exists: {0}")]
@@ -30,6 +32,8 @@ pub enum DiskRipperError {
     Platform(String),
     #[error("Unknown error: {0}")]
     Unknown(String),
+    #[error("Verification cancelled")]
+    VerificationCancelled,
 }
 
 impl From<std::io::Error> for DiskRipperError {

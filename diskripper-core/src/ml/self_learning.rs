@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::error::DiskRipperError;
 
@@ -71,8 +71,8 @@ impl SelfLearning {
         for entry in std::fs::read_dir(&self.feedback_dir)
             .map_err(|e| DiskRipperError::Io(format!("Failed to read feedback dir: {}", e)))?
         {
-            let entry = entry
-                .map_err(|e| DiskRipperError::Io(format!("Failed to read entry: {}", e)))?;
+            let entry =
+                entry.map_err(|e| DiskRipperError::Io(format!("Failed to read entry: {}", e)))?;
 
             if entry.path().extension().and_then(|e| e.to_str()) == Some("json") {
                 let json = std::fs::read_to_string(entry.path())
@@ -104,7 +104,9 @@ impl SelfLearning {
                 let mut updated = entry.clone();
                 updated.used_for_training = true;
 
-                let path = self.feedback_dir.join(format!("feedback_{}.json", entry.id));
+                let path = self
+                    .feedback_dir
+                    .join(format!("feedback_{}.json", entry.id));
                 let json = serde_json::to_string_pretty(&updated)
                     .map_err(|e| DiskRipperError::Io(format!("Failed to serialize: {}", e)))?;
                 std::fs::write(&path, json)
@@ -119,7 +121,10 @@ impl SelfLearning {
         let unused = self.load_unused_feedback()?;
 
         if unused.len() < 10 {
-            info!("Not enough feedback for training batch (need 10, have {})", unused.len());
+            info!(
+                "Not enough feedback for training batch (need 10, have {})",
+                unused.len()
+            );
             return Ok(None);
         }
 
@@ -130,7 +135,10 @@ impl SelfLearning {
             model_version: "v1".to_string(),
         };
 
-        info!("Created training batch with {} entries", batch.entries.len());
+        info!(
+            "Created training batch with {} entries",
+            batch.entries.len()
+        );
         Ok(Some(batch))
     }
 
@@ -146,11 +154,7 @@ impl SelfLearning {
     }
 
     /// Update accuracy metrics
-    pub fn update_accuracy(
-        &self,
-        model_name: &str,
-        correct: bool,
-    ) -> Result<(), DiskRipperError> {
+    pub fn update_accuracy(&self, model_name: &str, correct: bool) -> Result<(), DiskRipperError> {
         let mut metrics = self.get_accuracy(model_name).unwrap_or(AccuracyMetrics {
             model_name: model_name.to_string(),
             total_predictions: 0,

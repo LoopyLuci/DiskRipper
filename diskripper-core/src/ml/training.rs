@@ -9,11 +9,10 @@
 
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::error::DiskRipperError;
-use crate::ml::inference::{Layer, NeuralNetwork, TrainingConfig, TrainingHistory, EpochStats};
+use crate::ml::inference::{EpochStats, Layer, NeuralNetwork, TrainingConfig, TrainingHistory};
 
 /// Trainer for neural networks
 pub struct Trainer {
@@ -165,7 +164,10 @@ impl Trainer {
         let mut correct = 0;
         for pair in dataset {
             let (predicted, _) = model.predict(&pair.input);
-            let actual = pair.target.iter().enumerate()
+            let actual = pair
+                .target
+                .iter()
+                .enumerate()
                 .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
                 .map(|(i, _)| i)
                 .unwrap_or(0);
@@ -197,7 +199,9 @@ fn compute_gradients(
 ) -> Vec<Vec<Vec<f32>>> {
     let mut gradients = Vec::new();
 
-    let mut delta: Vec<f32> = output.iter().zip(target.iter())
+    let mut delta: Vec<f32> = output
+        .iter()
+        .zip(target.iter())
         .map(|(o, t)| o - t)
         .collect();
 
@@ -238,26 +242,22 @@ fn compute_gradients(
 }
 
 /// Update weights using gradient descent
-fn update_weights(
-    model: &mut NeuralNetwork,
-    gradients: &[Vec<Vec<f32>>],
-    learning_rate: f32,
-) {
+fn update_weights(model: &mut NeuralNetwork, gradients: &[Vec<Vec<f32>>], learning_rate: f32) {
     let mut grad_idx = 0;
     for layer in model.layers.iter_mut() {
-        if let Layer::Dense { weights, biases } = layer {
-            if grad_idx < gradients.len() {
-                let grad = &gradients[grad_idx];
-                for (i, row) in weights.iter_mut().enumerate() {
-                    for (j, w) in row.iter_mut().enumerate() {
-                        *w -= learning_rate * grad[i][j];
-                    }
+        if let Layer::Dense { weights, biases } = layer
+            && grad_idx < gradients.len()
+        {
+            let grad = &gradients[grad_idx];
+            for (i, row) in weights.iter_mut().enumerate() {
+                for (j, w) in row.iter_mut().enumerate() {
+                    *w -= learning_rate * grad[i][j];
                 }
-                for (i, b) in biases.iter_mut().enumerate() {
-                    *b -= learning_rate * grad[i].iter().sum::<f32>() / grad[i].len() as f32;
-                }
-                grad_idx += 1;
             }
+            for (i, b) in biases.iter_mut().enumerate() {
+                *b -= learning_rate * grad[i].iter().sum::<f32>() / grad[i].len() as f32;
+            }
+            grad_idx += 1;
         }
     }
 }
@@ -269,7 +269,9 @@ pub fn create_audio_dataset(
     num_classes: usize,
     validation_split: f32,
 ) -> Dataset {
-    let mut pairs: Vec<TrainingPair> = features.iter().zip(labels.iter())
+    let mut pairs: Vec<TrainingPair> = features
+        .iter()
+        .zip(labels.iter())
         .map(|(f, &label)| {
             let mut target = vec![0.0f32; num_classes];
             target[label] = 1.0;
@@ -286,5 +288,8 @@ pub fn create_audio_dataset(
     let validation = pairs.split_off(split_idx);
     let training = pairs;
 
-    Dataset { training, validation }
+    Dataset {
+        training,
+        validation,
+    }
 }

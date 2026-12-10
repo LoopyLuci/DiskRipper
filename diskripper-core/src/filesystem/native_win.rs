@@ -12,10 +12,6 @@ use windows::Win32::System::IO;
 
 // Win32 constants
 const GENERIC_READ: u32 = 0x80000000;
-const FILE_SHARE_READ: u32 = 0x00000001;
-const FILE_SHARE_WRITE: u32 = 0x00000002;
-const OPEN_EXISTING: u32 = 3;
-const FILE_BEGIN: u32 = 0;
 
 // IOCTL codes
 const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007405C;
@@ -33,7 +29,7 @@ impl NativeDriveHandle {
     pub fn handle(&self) -> Found::HANDLE {
         self.handle
     }
-    
+
     /// Get the drive path
     pub fn path(&self) -> &str {
         &self.path
@@ -71,7 +67,8 @@ impl NativeDriveHandle {
     /// Convert drive path to raw device path
     fn to_raw_device_path(drive_path: &str) -> Vec<u16> {
         let clean = drive_path.trim_end_matches('\\');
-        let device_str = if clean.len() == 1 && clean.chars().next().unwrap().is_ascii_alphabetic() {
+        let device_str = if clean.len() == 1 && clean.chars().next().unwrap().is_ascii_alphabetic()
+        {
             format!(r"\\.\{}:", clean.to_uppercase())
         } else if clean.len() == 2 && clean.ends_with(':') {
             format!(r"\\.\{}", clean.to_uppercase())

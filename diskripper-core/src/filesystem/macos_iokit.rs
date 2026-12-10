@@ -10,17 +10,7 @@ pub mod macos {
     use std::io;
     use std::path::Path;
 
-    // IOKit constants
-    const kIOCDMediaClass: *const i8 = b"IOCDMedia\0".as_ptr() as *const i8;
-    const kIODVDMediaClass: *const i8 = b"IODVDMedia\0".as_ptr() as *const i8;
-    const kIOBDMediaClass: *const i8 = b"IOBDMedia\0".as_ptr() as *const i8;
-    const kIODTPlatformDeviceClass: *const i8 = b"IODTPlatformDevice\0".as_ptr() as *const i8;
-
-    // SCSI command codes
-    const SCSIOP_READ_CD: u8 = 0xBE;
-    const SCSIOP_READ_TOC: u8 = 0x43;
-    const SCSIOP_READ_CAPACITY: u8 = 0x25;
-    const SCSIOP_TEST_UNIT_READY: u8 = 0x00;
+    use super::TocData;
 
     /// Check if IOKit is available (always true on macOS)
     pub fn is_iokit_available() -> bool {
@@ -30,17 +20,23 @@ pub mod macos {
     /// Get list of optical drive device paths
     pub fn enumerate_optical_drives() -> io::Result<Vec<String>> {
         let mut drives = Vec::new();
-        
+
         // Use IOKit to find optical drives
         // This is a simplified version - full implementation would use
         // IOServiceGetMatchingServices with IOCDMedia/IODVDMedia/IOBDMedia
-        
+
         // Fallback: check common device paths
         let common_paths = [
-            "/dev/disk0", "/dev/disk1", "/dev/disk2", "/dev/disk3",
-            "/dev/disk4", "/dev/disk5", "/dev/disk6", "/dev/disk7",
+            "/dev/disk0",
+            "/dev/disk1",
+            "/dev/disk2",
+            "/dev/disk3",
+            "/dev/disk4",
+            "/dev/disk5",
+            "/dev/disk6",
+            "/dev/disk7",
         ];
-        
+
         for path in &common_paths {
             if std::path::Path::new(path).exists() {
                 // Check if it's an optical drive using IOKit
@@ -49,26 +45,15 @@ pub mod macos {
                 }
             }
         }
-        
+
         Ok(drives)
     }
 
-    /// Check if a device is an optical drive
+    /// Check if a device path exists as a block device candidate.
+    /// (Full IOKit media-class matching is not implemented; existence of
+    /// the /dev/diskN node is the fallback signal used here.)
     fn is_optical_drive(device_path: &str) -> bool {
-        // Use IOKit to check device type
-        // Simplified: check if device name contains "CD", "DVD", or "BD"
-        // Full implementation would query IOKit registry
-        
-        // For now, use system_profiler to check
-        if let Ok(output) = std::process::Command::new("system_profiler")
-            .args(["-xml", "SPDiscBurningDataType"])
-            .output()
-        {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            return !stdout.is_empty();
-        }
-        
-        false
+        std::path::Path::new(device_path).exists()
     }
 
     /// Read sectors from optical drive (fallback to standard I/O)
@@ -84,11 +69,11 @@ pub mod macos {
         let mut file = File::open(device_path)?;
         let offset = start_sector * sector_size as u64;
         file.seek(SeekFrom::Start(offset))?;
-        
+
         let buffer_size = (num_sectors * sector_size) as usize;
         let mut buffer = vec![0u8; buffer_size];
         file.read_exact(&mut buffer)?;
-        
+
         Ok(buffer)
     }
 
@@ -101,15 +86,16 @@ pub mod macos {
         file.seek(std::io::SeekFrom::End(0))
     }
 
-    /// Get TOC (Table of Contents) - simplified version
+    /// Get TOC (Table of Contents).
+    ///
+    /// NOT IMPLEMENTED on macOS: reading the TOC requires sending a SCSI
+    /// READ TOC command through IOKit (IOCDMedia), which is not wired up.
+    /// Returns an error instead of an empty TOC so callers do not treat
+    /// "unknown" as "no tracks".
     pub fn get_toc<P: AsRef<Path>>(_device_path: P) -> io::Result<TocData> {
-        // Full implementation would use IOKit to send SCSI READ TOC command
-        // For now, return empty TOC
-        Ok(TocData {
-            first_track: 1,
-            last_track: 0,
-            tracks: Vec::new(),
-        })
+        Err(io::Error::other(
+            "macOS TOC reading via IOKit SCSI is not implemented;              rip audio CDs on Linux/Windows or use diskutil",
+        ))
     }
 }
 

@@ -3,8 +3,8 @@
 //! Provides multi-language translation infrastructure.
 //! Currently supports English, Spanish, French, with placeholders for German, Japanese, Chinese, Russian, Portuguese.
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Supported languages
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -84,7 +84,10 @@ impl Translator {
                 strings.insert("completed".to_string(), "Completed".to_string());
                 strings.insert("failed".to_string(), "Failed".to_string());
                 strings.insert("running".to_string(), "Running".to_string());
-                strings.insert("no_drives".to_string(), "No optical drives detected".to_string());
+                strings.insert(
+                    "no_drives".to_string(),
+                    "No optical drives detected".to_string(),
+                );
                 strings.insert("disc_found".to_string(), "Disc found".to_string());
                 strings.insert("disc_type".to_string(), "Disc Type".to_string());
                 strings.insert("size".to_string(), "Size".to_string());
@@ -120,7 +123,10 @@ impl Translator {
                 strings.insert("completed".to_string(), "Completado".to_string());
                 strings.insert("failed".to_string(), "Fallido".to_string());
                 strings.insert("running".to_string(), "Ejecutando".to_string());
-                strings.insert("no_drives".to_string(), "No se detectaron unidades ópticas".to_string());
+                strings.insert(
+                    "no_drives".to_string(),
+                    "No se detectaron unidades ópticas".to_string(),
+                );
                 strings.insert("disc_found".to_string(), "Disco encontrado".to_string());
                 strings.insert("disc_type".to_string(), "Tipo de Disco".to_string());
                 strings.insert("size".to_string(), "Tamaño".to_string());
@@ -156,7 +162,10 @@ impl Translator {
                 strings.insert("completed".to_string(), "Terminé".to_string());
                 strings.insert("failed".to_string(), "Échoué".to_string());
                 strings.insert("running".to_string(), "En cours".to_string());
-                strings.insert("no_drives".to_string(), "Aucun lecteur optique détecté".to_string());
+                strings.insert(
+                    "no_drives".to_string(),
+                    "Aucun lecteur optique détecté".to_string(),
+                );
                 strings.insert("disc_found".to_string(), "Disque trouvé".to_string());
                 strings.insert("disc_type".to_string(), "Type de Disque".to_string());
                 strings.insert("size".to_string(), "Taille".to_string());

@@ -84,8 +84,6 @@ pub fn read_large_range(
     batch_size: u32,
     config: &ReadConfig,
 ) -> Result<Vec<u8>, DiskRipperError> {
-    
-
     let mut all_data = Vec::with_capacity((total_sectors * sector_size as u64) as usize);
     let mut current_sector = start_sector;
     let mut remaining = total_sectors;
@@ -134,7 +132,7 @@ pub fn read_large_range(
 
 /// Verify data integrity using SHA-256
 pub fn verify_checksum(data: &[u8], expected: &str) -> bool {
-    use sha2::{Sha256, Digest};
+    use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(data);
     let result = format!("{:x}", hasher.finalize());
@@ -143,7 +141,7 @@ pub fn verify_checksum(data: &[u8], expected: &str) -> bool {
 
 /// Calculate SHA-256 checksum of data
 pub fn calculate_checksum(data: &[u8]) -> String {
-    use sha2::{Sha256, Digest};
+    use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(data);
     format!("{:x}", hasher.finalize())

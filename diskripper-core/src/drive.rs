@@ -3,11 +3,41 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DriveInfo {
     pub id: String,
+    /// Primary path. Historically this was sometimes a mount point and
+    /// sometimes a raw device, which made rip/extract disagree. Prefer
+    /// `raw_path()` / `mounted_path()`; `path` is kept equal to the raw
+    /// device path for new scans (Windows: `D:\\`, Linux: `/dev/sr0`).
     pub path: String,
+    /// Raw block-device path used for sector reads
+    /// (`/dev/sr0`, a Windows raw device path, `/dev/disk2`). Empty in
+    /// records deserialized from older saves; `raw_path()` falls back
+    /// to `path`.
+    #[serde(default)]
+    pub device_path: String,
+    /// Mounted filesystem path, when the disc is mounted
+    /// (`/media/user/DISC`, `D:\\`, `/Volumes/DISC`).
+    #[serde(default)]
+    pub mount_path: Option<String>,
     pub label: Option<String>,
     pub drive_type: DriveType,
     pub has_disc: bool,
     pub disc_present: bool,
+}
+
+impl DriveInfo {
+    /// Raw device path for sector-level reads.
+    pub fn raw_path(&self) -> &str {
+        if self.device_path.is_empty() {
+            &self.path
+        } else {
+            &self.device_path
+        }
+    }
+
+    /// Mounted filesystem path for file-level extraction, if mounted.
+    pub fn mounted_path(&self) -> Option<&str> {
+        self.mount_path.as_deref()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -95,7 +125,7 @@ mod windows {
         std::thread::spawn(move || {
             let result = || {
                 let output = Command::new("powershell")
-                    .args(&[
+                    .args([
                         "-NoProfile",
                         "-Command",
                         "Get-CimInstance -ClassName Win32_LogicalDisk -OperationTimeoutSec 10 | Select-Object DeviceID, DriveType, VolumeName | ConvertTo-Json",
@@ -157,6 +187,8 @@ mod windows {
                 DriveInfo {
                     id: d.device_id.clone(),
                     path: format!("{}\\", d.device_id),
+                    device_path: format!(r"\\.\{}", d.device_id),
+                    mount_path: Some(format!("{}\\", d.device_id)),
                     label: d.volume_name,
                     drive_type,
                     has_disc: true,
@@ -175,41 +207,41 @@ mod linux {
     pub fn scan_drives() -> Vec<DriveInfo> {
         let mut drives = vec![];
 
-        // Check /dev/sr* (SCSI CD/DVD/Blu-ray)
+        // Optical drives are the /dev/sr* block devices. (Previously every
+        // directory under /media and /mnt was also reported as a drive,
+        // which produced phantom entries and conflated mount points with
+        // devices.)
+        let mut device_names: Vec<String> = Vec::new();
         if let Ok(entries) = fs::read_dir("/dev") {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if name.starts_with("sr") {
-                    let path = format!("/dev/{}", name);
-                    let mount_path = find_mount_path(&path);
-                    drives.push(DriveInfo {
-                        id: path.clone(),
-                        path: mount_path.unwrap_or_else(|| path.clone()),
-                        label: None,
-                        drive_type: DriveType::Unknown,
-                        has_disc: true,
-                        disc_present: true,
-                    });
+                    device_names.push(name);
                 }
             }
         }
+        device_names.sort();
 
-        // Check /media and /mnt for mounted optical media
-        for base in &["/media", "/mnt"] {
-            if let Ok(entries) = fs::read_dir(base) {
-                for entry in entries.flatten() {
-                    if entry.path().is_dir() {
-                        drives.push(DriveInfo {
-                            id: entry.path().to_string_lossy().to_string(),
-                            path: entry.path().to_string_lossy().to_string(),
-                            label: entry.file_name().to_string_lossy().to_string().into(),
-                            drive_type: DriveType::Unknown,
-                            has_disc: true,
-                            disc_present: true,
-                        });
-                    }
-                }
-            }
+        for name in device_names {
+            let device_path = format!("/dev/{}", name);
+            let mount_path = find_mount_path(&device_path);
+            let has_disc = mount_path.is_some()
+                || crate::filesystem::linux_sg::test_unit_ready(&device_path).unwrap_or(false);
+            let label = mount_path.as_deref().and_then(|m| {
+                std::path::Path::new(m)
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+            });
+            drives.push(DriveInfo {
+                id: device_path.clone(),
+                path: device_path.clone(),
+                device_path: device_path.clone(),
+                mount_path,
+                label,
+                drive_type: DriveType::Unknown,
+                has_disc,
+                disc_present: has_disc,
+            });
         }
 
         drives
@@ -239,9 +271,14 @@ mod macos {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
+                    let p = path.to_string_lossy().to_string();
                     drives.push(DriveInfo {
-                        id: path.to_string_lossy().to_string(),
-                        path: path.to_string_lossy().to_string(),
+                        id: p.clone(),
+                        path: p.clone(),
+                        // No raw device enumeration on macOS yet: the
+                        // mounted volume path doubles as the device path.
+                        device_path: p.clone(),
+                        mount_path: Some(p),
                         label: entry.file_name().to_string_lossy().to_string().into(),
                         drive_type: DriveType::Unknown,
                         has_disc: true,

@@ -24,6 +24,12 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-6 libwayland-dev libgl1-mesa-dev xvfb
+
       - name: Cache cargo
         uses: actions/cache@v4
         with:
@@ -34,13 +40,64 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Check formatting
-        run: cargo fmt -- --check
+        run: cargo fmt --all -- --check
 
       - name: Run clippy
-        run: cargo clippy --workspace --tests -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run tests
         run: cargo test --workspace --tests
+
+      - name: Build CLI for acceptance
+        run: cargo build -p diskripper-core --bin diskripper
+
+      - name: Build GUI for background test
+        if: runner.os == 'Linux'
+        run: cargo build -p diskripper-app --features test-hooks
+
+      - name: GUI background close test (Linux/Xvfb)
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: xvfb-run -a python3 scripts/gui_background_test.py --bin target/debug/diskripper-app
+
+      - name: MCP server smoke test
+        env:
+          DISKRIPPER_BIN: target/debug/diskripper
+        run: node packages/mcp-server/test.js
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: MCP wrapper smoke test
+        env:
+          DISKRIPPER_BIN: target/debug/diskripper
+        run: node scripts/mcp_wrapper_smoke.js
+
+      - name: Deterministic resume test
+        run: cargo test -p diskripper-core verify_cancel_and_resume_from_checkpoint -- --nocapture
+
+      - name: API smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: python3 scripts/api_smoke.py target/debug/diskripper
+
+      - name: API smoke test (Windows)
+        if: runner.os == 'Windows'
+        run: python scripts/api_smoke.py target/debug/diskripper
+
+      - name: API smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: python3 scripts/api_smoke.py target/debug/diskripper
+
+      - name: Hardware acceptance (mock, including SIGKILL resume)
+        run: bash scripts/hardware-acceptance.sh --mock --sectors 1000000 --bin target/debug/diskripper
 
   benchmark:
     name: Performance Benchmarks
@@ -52,7 +109,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run benchmarks
-        run: cargo bench --workspace 2>&1 || echo "Benchmarks not yet configured"
+        run: cargo bench -p diskripper-core
 
   build:
     name: Build Release
@@ -76,6 +133,16 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Cache cargo
         uses: actions/cache@v4
         with:
@@ -86,16 +153,48 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build icons
-        run: python scripts/generate_icons.py 2>/dev/null || echo "Icon generation skipped"
+        run: python scripts/generate_icons.py
 
-      - name: Build native app
-        run: cargo build --release --target ${{ matrix.target }} -p diskripper-app
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-6 libwayland-dev libgl1-mesa-dev xvfb
+
+      - name: Build native app and CLI
+        run: cargo build --release --target ${{ matrix.target }} -p diskripper-app -p diskripper-core
+
+      - name: Package release archive (Unix)
+        if: runner.os != 'Windows'
+        run: bash scripts/package.sh
+
+      - name: Release GUI background close test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --target x86_64-unknown-linux-gnu -p diskripper-app --features test-hooks
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a python3 scripts/gui_background_test.py --bin target/x86_64-unknown-linux-gnu/release/diskripper-app
+
+      - name: Packaged release acceptance (SIGKILL resume, 1M window)
+        if: runner.os == 'Linux'
+        run: bash scripts/hardware-acceptance.sh --mock --sectors 1000000 --bin target/x86_64-unknown-linux-gnu/release/diskripper
+
+      - name: Package release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package.ps1
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: diskripper-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/diskripper-app*
+          path: |
+            target/${{ matrix.target }}/release/diskripper-app*
+            target/${{ matrix.target }}/release/diskripper*
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.dmg
+            dist/checksums.txt
+          if-no-files-found: warn
 
   create-release:
     name: Create Release

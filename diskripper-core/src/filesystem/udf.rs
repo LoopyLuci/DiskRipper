@@ -1,30 +1,30 @@
 use std::collections::HashMap;
 
+use super::{FilesystemReader, FilesystemType, VolumeInfo};
 use crate::error::DiskRipperError;
 use crate::types::FileEntry;
-use super::{FilesystemReader, FilesystemType, VolumeInfo};
 
 /// UDF descriptor tag identifiers
-const TAG_PRIMARY_VOLUME_DESCRIPTOR: u16 = 1;
-const TAG_ANCHOR_VOLUME_DESCRIPTOR_POINTER: u16 = 2;
-const TAG_VOLUME_DESCRIPTOR_POINTER: u16 = 3;
-const TAG_IMPLEMENTATION_USE_VOLUME_DESCRIPTOR: u16 = 4;
-const TAG_PARTITION_DESCRIPTOR: u16 = 5;
-const TAG_LOGICAL_VOLUME_DESCRIPTOR: u16 = 6;
-const TAG_UNALLOCATED_SPACE_DESCRIPTOR: u16 = 7;
-const TAG_TERMINATING_DESCRIPTOR: u16 = 8;
-const TAG_LOGICAL_VOLUME_INTEGRITY_DESCRIPTOR: u16 = 9;
-const TAG_FILE_SET_DESCRIPTOR: u16 = 256;
-const TAG_FILE_IDENTIFIER_DESCRIPTOR: u16 = 257;
-const TAG_ALLOCATION_EXTENT_DESCRIPTOR: u16 = 258;
-const TAG_INDIRECT_ENTRY: u16 = 259;
-const TAG_TERMINAL_ENTRY: u16 = 260;
-const TAG_FILE_ENTRY: u16 = 261;
-const TAG_EXTENDED_ATTRIBUTE_HEADER: u16 = 262;
-const TAG_UNALLOCATED_SPACE_ENTRY: u16 = 263;
-const TAG_SPACE_BITMAP_DESCRIPTOR: u16 = 264;
-const TAG_PARTITION_INTEGRITY_ENTRY: u16 = 265;
-const TAG_EXTENDED_FILE_ENTRY: u16 = 266;
+pub const TAG_PRIMARY_VOLUME_DESCRIPTOR: u16 = 1;
+pub const TAG_ANCHOR_VOLUME_DESCRIPTOR_POINTER: u16 = 2;
+pub const TAG_VOLUME_DESCRIPTOR_POINTER: u16 = 3;
+pub const TAG_IMPLEMENTATION_USE_VOLUME_DESCRIPTOR: u16 = 4;
+pub const TAG_PARTITION_DESCRIPTOR: u16 = 5;
+pub const TAG_LOGICAL_VOLUME_DESCRIPTOR: u16 = 6;
+pub const TAG_UNALLOCATED_SPACE_DESCRIPTOR: u16 = 7;
+pub const TAG_TERMINATING_DESCRIPTOR: u16 = 8;
+pub const TAG_LOGICAL_VOLUME_INTEGRITY_DESCRIPTOR: u16 = 9;
+pub const TAG_FILE_SET_DESCRIPTOR: u16 = 256;
+pub const TAG_FILE_IDENTIFIER_DESCRIPTOR: u16 = 257;
+pub const TAG_ALLOCATION_EXTENT_DESCRIPTOR: u16 = 258;
+pub const TAG_INDIRECT_ENTRY: u16 = 259;
+pub const TAG_TERMINAL_ENTRY: u16 = 260;
+pub const TAG_FILE_ENTRY: u16 = 261;
+pub const TAG_EXTENDED_ATTRIBUTE_HEADER: u16 = 262;
+pub const TAG_UNALLOCATED_SPACE_ENTRY: u16 = 263;
+pub const TAG_SPACE_BITMAP_DESCRIPTOR: u16 = 264;
+pub const TAG_PARTITION_INTEGRITY_ENTRY: u16 = 265;
+pub const TAG_EXTENDED_FILE_ENTRY: u16 = 266;
 
 /// UDF descriptor tag
 #[derive(Debug, Clone)]
@@ -146,7 +146,10 @@ impl UdfReader {
     /// Parse extent address descriptor
     fn parse_extent_ad(&self, data: &[u8]) -> ExtentAD {
         if data.len() < 8 {
-            return ExtentAD { length: 0, location: 0 };
+            return ExtentAD {
+                length: 0,
+                location: 0,
+            };
         }
         ExtentAD {
             length: u32::from_le_bytes([data[0], data[1], data[2], data[3]]),
@@ -155,10 +158,15 @@ impl UdfReader {
     }
 
     /// Parse partition descriptor
-    fn parse_partition_descriptor(&self, offset: u32) -> Result<PartitionDescriptor, DiskRipperError> {
+    fn parse_partition_descriptor(
+        &self,
+        offset: u32,
+    ) -> Result<PartitionDescriptor, DiskRipperError> {
         let data = &self.data[offset as usize..];
         if data.len() < 512 {
-            return Err(DiskRipperError::InvalidPath("Partition descriptor too short".to_string()));
+            return Err(DiskRipperError::InvalidPath(
+                "Partition descriptor too short".to_string(),
+            ));
         }
 
         Ok(PartitionDescriptor {
@@ -172,7 +180,9 @@ impl UdfReader {
     fn parse_logical_volume_descriptor(&self, offset: u32) -> Result<(u32, u32), DiskRipperError> {
         let data = &self.data[offset as usize..];
         if data.len() < 512 {
-            return Err(DiskRipperError::InvalidPath("Logical volume descriptor too short".to_string()));
+            return Err(DiskRipperError::InvalidPath(
+                "Logical volume descriptor too short".to_string(),
+            ));
         }
 
         // Map table length at offset 264 (4 bytes)
@@ -213,11 +223,16 @@ impl UdfReader {
             }
         }
 
-        Err(DiskRipperError::InvalidPath("Could not parse logical volume descriptor".to_string()))
+        Err(DiskRipperError::InvalidPath(
+            "Could not parse logical volume descriptor".to_string(),
+        ))
     }
 
     /// Parse file identifier descriptor
-    fn parse_file_identifier(&self, offset: u32) -> Result<FileIdentifierDescriptor, DiskRipperError> {
+    fn parse_file_identifier(
+        &self,
+        offset: u32,
+    ) -> Result<FileIdentifierDescriptor, DiskRipperError> {
         let data = &self.data[offset as usize..];
         if data.len() < 38 {
             return Err(DiskRipperError::InvalidPath("FID too short".to_string()));
@@ -252,7 +267,9 @@ impl UdfReader {
     fn parse_file_set_descriptor(&self, offset: u32) -> Result<ExtentAD, DiskRipperError> {
         let data = &self.data[offset as usize..];
         if data.len() < 512 {
-            return Err(DiskRipperError::InvalidPath("File set descriptor too short".to_string()));
+            return Err(DiskRipperError::InvalidPath(
+                "File set descriptor too short".to_string(),
+            ));
         }
 
         // Root directory ICB location at offset 48 (8 bytes: 4 location + 2 length + 2 padding)
@@ -276,16 +293,25 @@ impl UdfReader {
     }
 
     /// Read file entry descriptor to get ICB for a file
-    fn read_file_entry(&self, offset: u32) -> Result<FileEntryDescriptor, DiskRipperError> {
+    /// Root file set extent recorded while parsing, if found.
+    pub fn root_file_set(&self) -> Option<&ExtentAD> {
+        self.root_file_set.as_ref()
+    }
+
+    pub fn read_file_entry(&self, offset: u32) -> Result<FileEntryDescriptor, DiskRipperError> {
         let data = &self.data[offset as usize..];
         if data.len() < 16 {
-            return Err(DiskRipperError::InvalidPath("File entry too short".to_string()));
+            return Err(DiskRipperError::InvalidPath(
+                "File entry too short".to_string(),
+            ));
         }
 
         // Parse ICB tag at offset 0-16
         // Information length at offset 56 (8 bytes)
         let information_length = if data.len() >= 64 {
-            u64::from_le_bytes([data[56], data[57], data[58], data[59], data[60], data[61], data[62], data[63]])
+            u64::from_le_bytes([
+                data[56], data[57], data[58], data[59], data[60], data[61], data[62], data[63],
+            ])
         } else {
             0
         };
@@ -349,7 +375,8 @@ impl UdfReader {
                 }
                 TAG_LOGICAL_VOLUME_DESCRIPTOR => {
                     // Parse logical volume descriptor to get file set descriptor
-                    let (partition_start, partition_length) = self.parse_logical_volume_descriptor(offset)?;
+                    let (partition_start, partition_length) =
+                        self.parse_logical_volume_descriptor(offset)?;
                     // For now, use partition start from partition descriptor if available
                     if self.partition_start.is_none() {
                         self.partition_start = Some(partition_start);
@@ -380,14 +407,13 @@ impl UdfReader {
         ];
 
         for &offset in &search_offsets {
-            if (offset as usize) + 16 <= self.data.len() {
-                if let Ok(tag) = self.parse_descriptor_tag(offset) {
-                    if tag.tag_identifier == TAG_FILE_SET_DESCRIPTOR {
-                        let root_icb = self.parse_file_set_descriptor(offset)?;
-                        self.root_icb = Some(root_icb);
-                        break;
-                    }
-                }
+            if (offset as usize) + 16 <= self.data.len()
+                && let Ok(tag) = self.parse_descriptor_tag(offset)
+                && tag.tag_identifier == TAG_FILE_SET_DESCRIPTOR
+            {
+                let root_icb = self.parse_file_set_descriptor(offset)?;
+                self.root_icb = Some(root_icb);
+                break;
             }
         }
 
@@ -432,7 +458,9 @@ impl UdfReader {
                         );
                     }
                     // Advance by descriptor length
-                    pos += 38 + fid.length_of_implementation_use as usize + fid.length_of_file_identifier as usize;
+                    pos += 38
+                        + fid.length_of_implementation_use as usize
+                        + fid.length_of_file_identifier as usize;
                 } else {
                     pos += self.block_size as usize;
                 }
@@ -449,17 +477,20 @@ impl UdfReader {
 impl FilesystemReader for UdfReader {
     fn read_volume(&mut self) -> Result<VolumeInfo, DiskRipperError> {
         // Try to find AVDP at standard locations
-        let avdp_locations = [256u32, 512, (self.data.len() as u32 / 2048).saturating_sub(1)];
+        let avdp_locations = [
+            256u32,
+            512,
+            (self.data.len() as u32 / 2048).saturating_sub(1),
+        ];
 
         for &lba in &avdp_locations {
             let offset = lba * 2048;
-            if (offset as usize) + 16 <= self.data.len() {
-                if let Ok(tag) = self.parse_descriptor_tag(offset) {
-                    if tag.tag_identifier == TAG_ANCHOR_VOLUME_DESCRIPTOR_POINTER {
-                        self.parse_anchor_vdp(offset)?;
-                        break;
-                    }
-                }
+            if (offset as usize) + 16 <= self.data.len()
+                && let Ok(tag) = self.parse_descriptor_tag(offset)
+                && tag.tag_identifier == TAG_ANCHOR_VOLUME_DESCRIPTOR_POINTER
+            {
+                self.parse_anchor_vdp(offset)?;
+                break;
             }
         }
 
@@ -486,7 +517,7 @@ impl FilesystemReader for UdfReader {
         output_path: &std::path::Path,
     ) -> Result<(), DiskRipperError> {
         // Find the file entry in our map
-        if let Some(file_entry) = self.root_entries.get(&entry.path) {
+        if let Some(_file_entry) = self.root_entries.get(&entry.path) {
             // Find the ICB for this file
             // For now, read from the root ICB location
             if let Some(root_icb) = &self.root_icb {
@@ -495,26 +526,33 @@ impl FilesystemReader for UdfReader {
                     // Parse file identifiers to find our file
                     let mut pos = 0;
                     while pos + 38 <= block.len() {
-                        if let Ok(tag) = self.parse_descriptor_tag((root_icb.location * self.block_size) + pos as u32) {
-                            if tag.tag_identifier == TAG_FILE_IDENTIFIER_DESCRIPTOR {
-                                if let Ok(fid) = self.parse_file_identifier((root_icb.location * self.block_size) + pos as u32) {
-                                    if fid.file_identifier == entry.path {
-                                        // Found the file, now read its data
-                                        // The ICB location tells us where the file data starts
-                                        let data = self.read_lba(fid.icb.location);
-                                        std::fs::write(output_path, &data)?;
-                                        return Ok(());
-                                    }
-                                }
-                            }
+                        if let Ok(tag) = self.parse_descriptor_tag(
+                            (root_icb.location * self.block_size) + pos as u32,
+                        ) && tag.tag_identifier == TAG_FILE_IDENTIFIER_DESCRIPTOR
+                            && let Ok(fid) = self.parse_file_identifier(
+                                (root_icb.location * self.block_size) + pos as u32,
+                            )
+                            && fid.file_identifier == entry.path
+                        {
+                            // Found the file, now read its data
+                            // The ICB location tells us where the file data starts
+                            let data = self.read_lba(fid.icb.location);
+                            std::fs::write(output_path, &data)?;
+                            return Ok(());
                         }
                         pos += self.block_size as usize;
                     }
                 }
             }
-            Err(DiskRipperError::ReadError(format!("File not found: {}", entry.path)))
+            Err(DiskRipperError::ReadError(format!(
+                "File not found: {}",
+                entry.path
+            )))
         } else {
-            Err(DiskRipperError::ReadError(format!("File not in directory: {}", entry.path)))
+            Err(DiskRipperError::ReadError(format!(
+                "File not in directory: {}",
+                entry.path
+            )))
         }
     }
 
@@ -554,13 +592,14 @@ mod tests {
     fn test_parse_descriptor_tag() {
         let mut data = vec![0u8; 0x10000];
         data[0x8001..0x8006].copy_from_slice(b"NSR02");
-        let reader = UdfReader::new(data).unwrap();
+        let _reader = UdfReader::new(data).unwrap();
 
-        let mut tag_data = vec![0u8; 16];
-        tag_data[0] = 2; // tag identifier = 2 (AVDP)
-        let tag = reader.parse_descriptor_tag(0).unwrap();
-        // Just verify it parses without error
-        assert_eq!(tag.tag_identifier, 0); // We wrote to tag_data but offset 0 in data is 0
+        let mut data2 = vec![0u8; 0x10000];
+        data2[0x8001..0x8006].copy_from_slice(b"NSR02");
+        data2[0] = 2; // tag identifier (little-endian u16 at offset 0) = 2 (AVDP)
+        let reader2 = UdfReader::new(data2).unwrap();
+        let tag = reader2.parse_descriptor_tag(0).unwrap();
+        assert_eq!(tag.tag_identifier, 2);
     }
 
     #[test]
