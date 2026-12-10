@@ -89,13 +89,24 @@ impl HardwareError {
             .to_string()
     }
 
+    /// Platform-appropriate remediation for a permission error.
+    fn permission_hint(path: &str) -> String {
+        if cfg!(windows) {
+            "Check that your account has permission to access the drive (drive security/permissions or an administrator prompt), then retry.".to_string()
+        } else if cfg!(target_os = "macos") {
+            "Check the drive/disk permissions (Finder Get Info or the disk's privacy settings), then retry.".to_string()
+        } else {
+            Self::linux_permission_hint(path)
+        }
+    }
+
     /// Build a device-scoped error from an `io::Error`, adding the right hint.
     pub fn from_io(path: &str, err: io::Error) -> Self {
         match err.kind() {
             io::ErrorKind::PermissionDenied => HardwareError::PermissionDenied {
                 path: path.to_string(),
                 detail: err.to_string(),
-                hint: Self::linux_permission_hint(path),
+                hint: Self::permission_hint(path),
             },
             io::ErrorKind::NotFound => HardwareError::DeviceNotFound {
                 path: path.to_string(),
@@ -106,7 +117,7 @@ impl HardwareError {
             },
             _ => {
                 let hint = match err.raw_os_error() {
-                    Some(5) => Self::linux_permission_hint(path),
+                    Some(5) => Self::permission_hint(path),
                     Some(6) | Some(19) => {
                         "Device is not ready. Close any disc utility and try again; if the tray is open, load a disc.".into()
                     }

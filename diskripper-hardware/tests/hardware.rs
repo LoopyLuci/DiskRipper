@@ -190,7 +190,12 @@ fn diagnostics_report_missing_devices_without_panicking() {
 
 #[test]
 fn permission_error_has_remediation_hint() {
-    let err = HardwareError::from_io("/dev/sr0", io::Error::from_raw_os_error(13));
+    let permission_error = if cfg!(windows) {
+        io::Error::from_raw_os_error(5) // ERROR_ACCESS_DENIED
+    } else {
+        io::Error::from_raw_os_error(13) // EACCES
+    };
+    let err = HardwareError::from_io("/dev/sr0", permission_error);
     assert!(err.is_permission_error());
     let text = err.to_string();
     assert!(text.contains("permission"), "{text}");
