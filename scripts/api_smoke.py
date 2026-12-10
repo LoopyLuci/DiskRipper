@@ -13,6 +13,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -21,7 +22,8 @@ BIN = sys.argv[1] if len(sys.argv) > 1 else "./target/debug/diskripper"
 PORT = int(os.environ.get("API_SMOKE_PORT", "18791"))
 TOKEN = "smoke-token"
 BASE = f"http://127.0.0.1:{PORT}"
-DUMP = "/tmp/diskripper-api-smoke.bin"
+TEMP_DIR = tempfile.gettempdir()
+DUMP = os.path.join(TEMP_DIR, "diskripper-api-smoke.bin")
 
 
 def request(method, path, body=None, token=None, timeout=30):
@@ -53,7 +55,7 @@ def request_headers(method, path, headers=None):
 def main():
     if os.path.exists(DUMP):
         os.unlink(DUMP)
-    log = open("/tmp/diskripper-api-smoke.log", "wb")
+    log = open(os.path.join(TEMP_DIR, "diskripper-api-smoke.log"), "wb")
     proc = subprocess.Popen(
         [BIN, "--mock-hardware", "api", "--addr", "127.0.0.1", "--port", str(PORT), "--token", TOKEN],
         stdout=log,
@@ -77,7 +79,7 @@ def main():
                     break
             except Exception:
                 time.sleep(0.1)
-        check("api starts", ready, open("/tmp/diskripper-api-smoke.log", errors="replace").read()[-1000:])
+        check("api starts", ready, open(os.path.join(TEMP_DIR, "diskripper-api-smoke.log"), errors="replace").read()[-1000:])
         if not ready:
             return 1
 
