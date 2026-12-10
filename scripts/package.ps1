@@ -86,8 +86,9 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
 $initialize = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"pkg","version":"1"}}}'
 $call = '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hardware_demo","arguments":{}}}'
 $mcpOut = @($initialize, $call) | & "$Root\diskripper.exe" mcp 2>&1
-if ($LASTEXITCODE -ne 0 -or $mcpOut -notmatch '"name":"diskripper"' -or $mcpOut -notmatch '"passed":true') {
-  Write-Host $mcpOut
+$mcpText = $mcpOut -join "`n"
+if ($LASTEXITCODE -ne 0 -or $mcpText -notmatch '"name":"diskripper"' -or $mcpText -notmatch '"passed":true') {
+  Write-Host $mcpText
   throw "MCP wrapper smoke failed"
 }
 Remove-Item -Recurse -Force $CheckDir
