@@ -221,14 +221,15 @@ jobs:
           # binaries (diskripper, diskripper-app, .pdb) are duplicated inside
           # every archive and share basenames across platforms, which makes
           # the upload step fail on duplicate asset names.
-          for f in artifacts/*/DiskRipper-*.tar.gz artifacts/*/DiskRipper-*.zip artifacts/*/DiskRipper-*.dmg; do
-            [ -e "$f" ] || continue
-            cp "$f" release/
-          done
-          # Each platform writes its own checksums.txt; merge into one so the
-          # release has a single verifiable manifest instead of three same-named
-          # assets (the uploader 404s on the duplicate).
-          cat artifacts/*/checksums.txt > release/checksums.txt
+          find artifacts -type f \
+            \( -name 'DiskRipper-*.tar.gz' -o -name 'DiskRipper-*.zip' -o -name 'DiskRipper-*.dmg' \) \
+            -exec cp {} release/ \;
+          # Each platform writes its own checksums.txt (under dist/ in the
+          # artifact); merge them into one so the release has a single
+          # verifiable manifest instead of three same-named assets (the
+          # uploader 404s on duplicate asset names).
+          find artifacts -type f -name checksums.txt -exec cat {} + > release/checksums.txt
+          test -s release/checksums.txt
           echo "--- release assets ---"
           ls -la release
           sha256sum release/*
